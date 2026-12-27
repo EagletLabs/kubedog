@@ -34,7 +34,93 @@ fn compile(text: &str, case: bool, pattern: bool) -> Result<Regex, regex::Error>
         .build()
 }
 
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Highlight {
+    #[default]
+    Gold,
+    Blue,
+    Green,
+    Pink,
+    Outline,
+    Underline,
+}
+
+impl Highlight {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Gold => Color32::from_rgb(248, 191, 32),
+            Self::Blue => Color32::from_rgb(53, 155, 255),
+            Self::Green => Color32::from_rgb(29, 195, 122),
+            Self::Pink => Color32::from_rgb(241, 97, 178),
+            Self::Outline => Color32::from_rgb(244, 65, 72),
+            Self::Underline => Color32::from_rgb(146, 104, 255),
+        }
+    }
+
+    fn selected(ui: &Ui) -> Self {
+        ui.data(|d| {
+            d.get_temp(egui::Id::new("find-highlight"))
+                .unwrap_or_default()
+        })
+    }
+
+    fn menu(ui: &mut Ui) {
+        let current = Self::selected(ui);
+        ui.label("Highlight");
+        for (style, name) in [
+            (Self::Gold, "Gold"),
+            (Self::Blue, "Blue"),
+            (Self::Green, "Green"),
+            (Self::Pink, "Pink"),
+            (Self::Outline, "Red outline"),
+            (Self::Underline, "Purple underline"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.colored_label(style.color(), "●");
+                if ui.selectable_label(current == style, name).clicked() {
+                    ui.data_mut(|d| d.insert_temp(egui::Id::new("find-highlight"), style));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn paint(self, ui: &Ui, rect: egui::Rect, current: bool) {
+        let color = self.color();
+        let stroke = Stroke::new(if current { 2.0 } else { 1.0 }, color);
+        match self {
+            Self::Outline => {
+                if current {
+                    ui.painter()
+                        .rect_filled(rect, 2.0, color.linear_multiply(0.24));
+                }
+                ui.painter()
+                    .rect_stroke(rect.expand(1.0), 2.0, stroke, egui::StrokeKind::Inside);
+            }
+            Self::Underline => {
+                if current {
+                    ui.painter()
+                        .rect_filled(rect, 1.0, color.linear_multiply(0.24));
+                }
+                ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
+            }
+            _ => {
+                ui.painter().rect_filled(
+                    rect,
+                    2.0,
+                    color.linear_multiply(if current { 0.52 } else { 0.27 }),
+                );
+                if current {
+                    ui.painter()
+                        .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+                }
+            }
+        }
+    }
+}
+
 struct Pass {
+    highlight: Highlight,
     regex: Regex,
     at: usize,
     jump: bool,
@@ -58,6 +144,9 @@ impl Find {
         self.focus = true;
     }
     fn dismiss(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.field {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
         if let Some(id) = self.previous.filter(|id| ctx.read_response(*id).is_some()) {
             ctx.memory_mut(|m| m.request_focus(id));
         }
@@ -98,11 +187,11 @@ impl Find {
         closed
     }
     pub fn begin(&mut self, ui: &mut Ui, title: &str) -> bool {
-        if !self.open {
+        let inline = title == "Find" && ui.layout().main_dir.is_horizontal();
+        if !self.open && !inline {
             return false;
         }
         let mut close = false;
-        let inline = ui.layout().main_dir.is_horizontal();
         let layout = Layout::left_to_right(Align::Center).with_main_wrap(!inline);
         let height = if inline {
             ui.available_height()
@@ -111,40 +200,58 @@ impl Find {
         };
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), layout, |ui| {
             let width = ui.available_width();
-            let compact = inline && width < u(405.0);
-            let narrow = inline && width < u(335.0);
+            let compact = inline && width < u(890.0);
+            let narrow = inline && width < u(760.0);
             if inline {
                 ui.spacing_mut().item_spacing.x = u(4.0);
-            }
-            if !compact {
-                if inline {
-                    ui.add_space(u(8.0));
-                }
+            } else {
                 ui.label(RichText::new(title).color(TEXT_MUTED()).size(z(12.0)));
             }
+            let controls = self.open || self.focus || !self.text.is_empty();
             let reserve = if narrow {
                 48.0
             } else if compact {
-                255.0
+                285.0
             } else {
-                300.0
+                340.0
             };
-            let field_width = if inline {
-                (ui.available_width() - u(reserve)).clamp(36.0, u(210.0))
-            } else {
-                u(210.0).min(ui.available_width())
-            };
+            let field_width = (ui.available_width() - u(if inline { reserve } else { 0.0 }))
+                .clamp(24.0, u(220.0));
+            if inline {
+                let gap = ((width - field_width) * 0.5)
+                    .min(width - field_width - u(if controls { reserve } else { 0.0 }))
+                    .max(0.0);
+                if gap > 4.0 {
+                    drag_area(ui, gap - 4.0, height);
+                }
+            }
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
-                    .id_salt(("find", &self.scope))
+                    .id_salt(("find", title))
                     .hint_text("Find…")
                     .desired_width(field_width)
                     .char_limit(1024),
             );
+            let focused = ui.memory(|m| m.has_focus(r.id)) || r.clicked();
+            if inline && !controls && !focused && !r.changed() {
+                drag_area(ui, ui.available_width(), height);
+                return;
+            }
             // Find terms can contain a revealed value. Do not retain undo history on the widget.
             if let Some(mut history) = egui::TextEdit::load_state(ui.ctx(), r.id) {
                 history.clear_undoer();
                 history.store(ui.ctx(), r.id);
+            }
+            if inline
+                && !self.focus
+                && !focused
+                && self.text.is_empty()
+                && !ui.rect_contains_pointer(ui.max_rect())
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                *self = Self::default();
+                drag_area(ui, ui.available_width(), height);
+                return;
             }
             if self.field.is_none() {
                 self.previous = ui.memory(|m| m.focused()).filter(|id| *id != r.id);
@@ -153,6 +260,13 @@ impl Find {
             if self.focus {
                 r.request_focus();
                 self.focus = false;
+            }
+            if inline && !controls {
+                self.open = true;
+                ui.ctx().request_repaint();
+                if !r.changed() {
+                    return;
+                }
             }
             let case = !narrow
                 && ui
@@ -202,9 +316,17 @@ impl Find {
                         self.step(true);
                     }
                     close = ui.button("Close").clicked();
+                    ui.separator();
+                    Highlight::menu(ui);
                 });
                 return;
             }
+            ui.menu_button(
+                RichText::new("●").color(Highlight::selected(ui).color()),
+                Highlight::menu,
+            )
+            .response
+            .on_hover_text("Highlight style");
             if self.error {
                 ui.colored_label(
                     WARNING(),
@@ -256,6 +378,7 @@ impl Find {
         self.ticks.clear();
         PASSES.with(|p| {
             p.borrow_mut().push(Pass {
+                highlight: Highlight::selected(ui),
                 regex,
                 at: self.at,
                 jump: self.jump,
@@ -326,11 +449,6 @@ pub(super) fn mark(ui: &Ui, pos: egui::Pos2, g: &egui::Galley) {
             chars += m.as_str().chars().count();
             byte = m.end();
             let current = pass.y.len() == pass.at;
-            let color = if current {
-                Color32::from_rgba_unmultiplied(255, 132, 0, 145)
-            } else {
-                Color32::from_rgba_unmultiplied(240, 198, 20, 85)
-            };
             // Walk forward through wrapped rows once even for a document with many hits.
             let mut first = true;
             while let Some(line) = g.rows.get(row) {
@@ -355,7 +473,7 @@ pub(super) fn mark(ui: &Ui, pos: egui::Pos2, g: &egui::Galley) {
                         first = false;
                     }
                     if ui.is_rect_visible(rect) {
-                        ui.painter().rect_filled(rect, 1.0, color);
+                        pass.highlight.paint(ui, rect, current);
                     }
                 }
                 if chars <= next {
@@ -446,27 +564,7 @@ impl KubedogApp {
             return;
         }
         self.chat_find = Default::default();
-        let field = if !self.connected {
-            !self.start_settings
-        } else if self.log_page() {
-            true
-        } else if self.selected.is_some() {
-            self.tab == Tab::Environment
-                || (self.tab == Tab::Files && self.pod.files.find_path().is_empty())
-        } else {
-            self.sub_page().is_none()
-                && matches!(
-                    self.view,
-                    View::Resource(_)
-                        | View::Custom(_)
-                        | View::Helm
-                        | View::Hive
-                        | View::ServiceMap
-                        | View::Access
-                        | View::Shells
-                )
-        };
-        if field {
+        if self.uses_filter() {
             self.page_find = Default::default();
             self.focus_search = true;
         } else {
@@ -511,9 +609,39 @@ impl KubedogApp {
         self.page_find.keys(ctx);
         self.chat_find.keys(ctx);
     }
+    fn uses_filter(&self) -> bool {
+        if !self.connected {
+            !self.start_settings
+        } else if self.log_page() {
+            true
+        } else if self.selected.is_some() {
+            self.tab == Tab::Environment
+                || (self.tab == Tab::Files && self.pod.files.find_path().is_empty())
+        } else {
+            self.sub_page().is_none()
+                && matches!(
+                    self.view,
+                    View::Resource(_)
+                        | View::Custom(_)
+                        | View::Helm
+                        | View::Hive
+                        | View::ServiceMap
+                        | View::Access
+                        | View::Shells
+                )
+        }
+    }
+    pub(super) fn shows_find(&self) -> bool {
+        self.page_find.open || !self.uses_filter()
+    }
     pub(super) fn inline_find(&mut self, ui: &mut Ui) {
-        if self.page_find.open && !active() {
+        if self.shows_find() && !active() {
+            let was_open = self.page_find.open;
             self.page_find.begin(ui, "Find");
+            if !was_open && self.page_find.open {
+                self.page_find.scope = self.find_scope();
+                self.chat_find = Default::default();
+            }
         }
     }
 
@@ -560,6 +688,20 @@ pub(super) fn shortcut(input: &egui::InputState, terminal: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_find_leaves_the_keyboard_and_navigation_alone() {
+        let ctx = egui::Context::default();
+        let mut f = Find::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.horizontal(|ui| {
+                assert!(!f.begin(ui, "Find"));
+                assert!(!f.open && !active());
+                assert!(ui.memory(|m| m.focused().is_none()));
+            });
+        });
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn plain_text_and_regex_are_different() {
         assert!(!compile("a.b", false, false).unwrap().is_match("AxB"));

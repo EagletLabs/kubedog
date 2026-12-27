@@ -5292,7 +5292,7 @@ impl KubedogApp {
                 }
                 // The page's name or count, in the room the icons left: cut, with the whole in a tip, when the bar is
                 // narrow (it never runs under the icons).
-                if self.page_find.open {
+                if self.shows_find() {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         if let Some(c) = &count {
                             let max = (ui.available_width() - u(320.0)).max(0.0);
@@ -6827,7 +6827,7 @@ impl KubedogApp {
             let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 3.5, context_color(&sel.ctx));
             let context = format!("{} · {}", ctx_label(&sel.ctx), sel.kind.label());
-            let shown = if self.page_find.open { fit(ui, &context, (ui.available_width()-u(370.0)).max(u(65.0)), z(12.0)) } else { context.clone() };
+            let shown = if self.shows_find() { fit(ui, &context, (ui.available_width()-u(370.0)).max(u(65.0)), z(12.0)) } else { context.clone() };
             ui.label(RichText::new(shown).size(z(12.0)).color(TEXT_SUBTLE())).on_hover_text(context);
             self.ai_corner(ui, false);
         });

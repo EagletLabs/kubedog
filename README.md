@@ -41,7 +41,7 @@ The GPU page lists device allocations. Data stores shows replica and backup evid
   Logs is a tab right after Overview, and **Download** saves what's shown, only the lines that match, or a fresh read
   from the cluster (the last 100 lines up to everything) as a file in Downloads.
 - **Find in the current pane** with **Cmd+F** on Mac or **Ctrl+F** on Windows and Linux. Search YAML, ConfigMaps,
-  revealed Secret values, logs and more. In a terminal use **Cmd+F** or **Ctrl+Shift+F** to search scrollback.
+  revealed Secret values, logs and more. Click the centered Find field to choose a highlight colour, outline or underline. In a terminal use **Cmd+F** or **Ctrl+Shift+F** to search scrollback.
 - **Filter with chips:** type `namespace:shop status:crash restarts:>3 label:app=web` in a list's filter and each
   becomes a chip. Use **+ Add filter** to choose fields, combine conditions with AND or OR, exclude matches or clear the list of filters.
 - **Copy any address:** a small copy icon sits next to every address Kubedog shows (ingress hosts, port forwards, Grafana, runbooks and more), and the address stays a link that opens in your browser; a service's page lists its endpoints, one per port, each with its own icon.

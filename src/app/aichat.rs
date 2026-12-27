@@ -376,7 +376,7 @@ impl KubedogApp {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             self.ai_top(ui);
             now = explain && self.ai_button(ui);
-            if self.page_find.open { self.inline_find(ui); } else { drag_area(ui, ui.available_width(), 24.0); }
+            if self.shows_find() { self.inline_find(ui); } else { drag_area(ui, ui.available_width(), 24.0); }
         });
         if now {
             let f = self.page_facts();
