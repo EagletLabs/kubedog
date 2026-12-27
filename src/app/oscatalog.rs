@@ -305,6 +305,7 @@ impl KubedogApp {
         ui.horizontal(|ui| {
             close |= back_button(ui).on_hover_text("The catalog (Esc)").clicked();
             ui.label(RichText::new(format!("{} · Catalog", ctx_label(ctx))).size(z(12.0)).color(TEXT_SUBTLE()));
+            self.inline_find(ui);
         });
         let all: &[Value] = self.answer(&format!("oscat|{ctx}")).and_then(|r| r.as_ref().ok()).and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
         let found = all.iter().find(|p| p["name"] == name.as_str() && p["catalog"] == cat.as_str()).map(|p| (p.clone(), warnings(p, all, kube::now_secs())));

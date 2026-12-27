@@ -102,13 +102,43 @@ impl Find {
             return false;
         }
         let mut close = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).color(TEXT_MUTED()).size(z(12.0)));
+        let inline = ui.layout().main_dir.is_horizontal();
+        let layout = Layout::left_to_right(Align::Center).with_main_wrap(!inline);
+        let height = if inline {
+            ui.available_height()
+        } else {
+            ui.spacing().interact_size.y
+        };
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), layout, |ui| {
+            let width = ui.available_width();
+            let compact = inline && width < u(405.0);
+            let narrow = inline && width < u(335.0);
+            if inline {
+                ui.spacing_mut().item_spacing.x = u(4.0);
+            }
+            if !compact {
+                if inline {
+                    ui.add_space(u(8.0));
+                }
+                ui.label(RichText::new(title).color(TEXT_MUTED()).size(z(12.0)));
+            }
+            let reserve = if narrow {
+                48.0
+            } else if compact {
+                255.0
+            } else {
+                300.0
+            };
+            let field_width = if inline {
+                (ui.available_width() - u(reserve)).clamp(36.0, u(210.0))
+            } else {
+                u(210.0).min(ui.available_width())
+            };
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
                     .id_salt(("find", &self.scope))
                     .hint_text("Find…")
-                    .desired_width(u(210.0).min(ui.available_width()))
+                    .desired_width(field_width)
                     .char_limit(1024),
             );
             // Find terms can contain a revealed value. Do not retain undo history on the widget.
@@ -124,14 +154,16 @@ impl Find {
                 r.request_focus();
                 self.focus = false;
             }
-            let case = ui
-                .selectable_label(self.case, "Aa")
-                .on_hover_text("Match case")
-                .clicked();
-            let re = ui
-                .selectable_label(self.pattern, ".*")
-                .on_hover_text("Regular expression")
-                .clicked();
+            let case = !narrow
+                && ui
+                    .selectable_label(self.case, "Aa")
+                    .on_hover_text("Match case")
+                    .clicked();
+            let re = !narrow
+                && ui
+                    .selectable_label(self.pattern, ".*")
+                    .on_hover_text("Regular expression")
+                    .clicked();
             self.case ^= case;
             self.pattern ^= re;
             if case
@@ -148,13 +180,53 @@ impl Find {
                 self.jump = true;
                 self.ticks.clear();
             }
+            if narrow {
+                ui.menu_button("…", |ui| {
+                    ui.label(if self.error {
+                        "Invalid pattern".into()
+                    } else if self.count == 0 {
+                        "No matches".into()
+                    } else {
+                        format!("{} of {}", self.at + 1, self.count)
+                    });
+                    let case_changed = ui.checkbox(&mut self.case, "Match case").changed();
+                    let pattern_changed = ui.checkbox(&mut self.pattern, "Regex").changed();
+                    if case_changed || pattern_changed {
+                        self.compiled = None;
+                        self.error = false;
+                    }
+                    if ui.button("Previous").clicked() {
+                        self.step(false);
+                    }
+                    if ui.button("Next").clicked() {
+                        self.step(true);
+                    }
+                    close = ui.button("Close").clicked();
+                });
+                return;
+            }
             if self.error {
-                ui.colored_label(WARNING(), "Invalid pattern");
+                ui.colored_label(
+                    WARNING(),
+                    if compact {
+                        "Invalid"
+                    } else {
+                        "Invalid pattern"
+                    },
+                );
             } else if !self.text.is_empty() {
                 ui.label(if self.count == 0 {
-                    "No matches".into()
+                    if compact {
+                        "0".into()
+                    } else {
+                        "No matches".into()
+                    }
                 } else {
-                    format!("{} of {}", self.at + 1, self.count)
+                    if compact {
+                        format!("{}/{}", self.at + 1, self.count)
+                    } else {
+                        format!("{} of {}", self.at + 1, self.count)
+                    }
                 });
             }
             ui.add_enabled_ui(self.count > 0, |ui| {
@@ -170,6 +242,9 @@ impl Find {
                 }
             });
             close = ui.small_button("×").on_hover_text("Close · Esc").clicked();
+            if inline {
+                drag_area(ui, ui.available_width(), height);
+            }
         });
         if close {
             self.dismiss(ui.ctx());
@@ -436,49 +511,45 @@ impl KubedogApp {
         self.page_find.keys(ctx);
         self.chat_find.keys(ctx);
     }
-    pub(super) fn find_bar(&mut self, ui: &mut Ui) -> bool {
-        let searching = self.page_find.begin(ui, "Find");
-        if searching
-            && (self.start_settings && !self.connected
-                || self.connected && self.view == View::Settings)
-        {
-            ui.horizontal_wrapped(|ui| {
-                for (name, _) in settings::SECTIONS {
-                    let terms = match name {
-                        "General" => {
-                            "theme colour font size refresh performance air-gapped updates language"
-                        }
-                        "Clusters" => "kubeconfig namespace context cloud login lock permissions",
-                        "Sidebar" => "menu groups sections navigation favourites",
-                        "Rancher" => "url server username password access connection",
-                        "Logs" => "lines font size wrap timestamps follow colour",
-                        "About" => "version updates license licence",
-                        "Superpowers" => "operators integrations monitoring",
-                        "Special monitoring" => "grafana aqua certificate authorities",
-                        "Helpers" => "image namespace tools DNS",
-                        "AI" => "agent model provider reporting channels",
-                        "Terminal" => "shell path command",
-                        "Doctor" => "diagnostics health",
-                        "Shortcuts" => "keyboard keys",
-                        _ => "",
-                    };
-                    let integration = name == "Superpowers"
-                        && (powers::OPS
-                            .iter()
-                            .any(|op| matches(op.label) || matches(op.images))
-                            || powers::OWN.iter().any(|o| matches(o.1)));
-                    if (matches(name) || matches(terms) || integration)
-                        && ui.small_button(name).clicked()
-                    {
-                        self.settings_section = name;
-                        self.page_find.at = 0;
-                        self.page_find.jump = true;
-                    }
-                }
-            });
+    pub(super) fn inline_find(&mut self, ui: &mut Ui) {
+        if self.page_find.open && !active() {
+            self.page_find.begin(ui, "Find");
         }
-        searching
     }
+
+    pub(super) fn select_found_section(&mut self, name: &'static str) {
+        self.settings_section = name;
+        self.page_find.at = 0;
+        self.page_find.jump = true;
+    }
+}
+
+pub(super) fn section_matches(name: &str) -> bool {
+    if !active() {
+        return false;
+    }
+    let terms = match name {
+        "General" => "theme colour font size refresh performance air-gapped updates language",
+        "Clusters" => "kubeconfig namespace context cloud login lock permissions",
+        "Sidebar" => "menu groups sections navigation favourites",
+        "Rancher" => "url server username password access connection",
+        "Logs" => "lines font size wrap timestamps follow colour",
+        "About" => "version updates license licence",
+        "Superpowers" => "operators integrations monitoring",
+        "Special monitoring" => "grafana aqua certificate authorities",
+        "Helpers" => "image namespace tools DNS",
+        "AI" => "agent model provider reporting channels",
+        "Terminal" => "shell path command",
+        "Doctor" => "diagnostics health",
+        "Shortcuts" => "keyboard keys",
+        _ => "",
+    };
+    let integration = name == "Superpowers"
+        && (powers::OPS
+            .iter()
+            .any(|op| matches(op.label) || matches(op.images))
+            || powers::OWN.iter().any(|o| matches(o.1)));
+    matches(name) || matches(terms) || integration
 }
 
 pub(super) fn shortcut(input: &egui::InputState, terminal: bool) -> bool {

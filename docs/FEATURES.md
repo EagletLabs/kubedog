@@ -145,7 +145,7 @@ The short version is in the [README](../README.md). This is the whole list.
     the next match, Shift with either goes back, and Escape closes Find. Marks on the right show where
     matches are. Search covers displayed details, YAML (including edits), ConfigMaps and open text files.
     Secret keys are searchable. Reveal a protected value before searching it. Leaving the Secret clears Find.
-  - In Settings, section buttons suggest where to look. In AI chat, focus the conversation to search it locally.
+  - In Settings, dots beside section names suggest where to look. In AI chat, focus the conversation to search it locally.
     In a terminal, Cmd+F on Mac or Ctrl+Shift+F on Windows and Linux searches a snapshot of scrollback.
     Escape returns to the live shell. Ctrl+F stays available to the shell on Windows and Linux.
   - **+ Add filter** offers fields, Any text, exclusions and Clear all filters. Auto accepts any of the values

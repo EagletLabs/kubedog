@@ -632,6 +632,7 @@ impl KubedogApp {
                     s.merged = m;
                 }
             }
+            self.inline_find(ui);
         });
         if self.split.is_none() {
             return;

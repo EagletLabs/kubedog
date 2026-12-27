@@ -5292,6 +5292,20 @@ impl KubedogApp {
                 }
                 // The page's name or count, in the room the icons left: cut, with the whole in a tip, when the bar is
                 // narrow (it never runs under the icons).
+                if self.page_find.open {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if let Some(c) = &count {
+                            let max = (ui.available_width() - u(320.0)).max(0.0);
+                            if max > u(32.0) {
+                                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.0, if self.is_loading() { WARNING() } else { SUCCESS() });
+                                ui.label(RichText::new(fit(ui, c, max, z(14.0))).color(TEXT_SUBTLE()).size(z(14.0))).on_hover_text(c);
+                            }
+                        }
+                        self.inline_find(ui);
+                    });
+                    return;
+                }
                 let mut cut = None;
                 if let Some(c) = &count {
                     let room = ui.available_rect_before_wrap();
@@ -6812,7 +6826,9 @@ impl KubedogApp {
             }
             let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 3.5, context_color(&sel.ctx));
-            ui.label(RichText::new(format!("{} · {}", ctx_label(&sel.ctx), sel.kind.label())).size(z(12.0)).color(TEXT_SUBTLE()));
+            let context = format!("{} · {}", ctx_label(&sel.ctx), sel.kind.label());
+            let shown = if self.page_find.open { fit(ui, &context, (ui.available_width()-u(370.0)).max(u(65.0)), z(12.0)) } else { context.clone() };
+            ui.label(RichText::new(shown).size(z(12.0)).color(TEXT_SUBTLE())).on_hover_text(context);
             self.ai_corner(ui, false);
         });
         if self.selected.is_none() {
@@ -8992,10 +9008,9 @@ impl eframe::App for KubedogApp {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(BG_DEFAULT()))
                 .show(ui, |ui| if self.start_settings || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_START").as_deref() == Ok("settings")) {
-                    let searching=self.find_bar(ui);
                     let area=ui.available_rect_before_wrap();
                     self.settings_at_start(ui);
-                    if searching {self.page_find.end(ui,area);}
+                    if find::active() {self.page_find.end(ui,area);}
                 } else { self.start_page(ui) });
             self.dialogs(&ctx);
             self.toasts_ui(&ctx);
@@ -9086,7 +9101,6 @@ impl eframe::App for KubedogApp {
                 Frame::new().inner_margin(Margin { left: side, right: side, top: 6, bottom: 0 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.set_height(ui.available_height());
-                    let searching=self.find_bar(ui);
                     let area=ui.available_rect_before_wrap();
                     self.relogin_cards(ui);
                     if self.selected.is_some() {
@@ -9134,7 +9148,7 @@ impl eframe::App for KubedogApp {
                             View::Access => self.access_view(ui),
                         }
                     }
-                    if searching {self.page_find.end(ui,area);}
+                    if find::active() {self.page_find.end(ui,area);}
                 });
             });
 

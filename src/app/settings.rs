@@ -36,6 +36,7 @@ impl KubedogApp {
             if button(ui, "‹  Back to the clusters", false, false) || (ui.input(|i| i.key_pressed(Key::Escape)) && self.dialog.is_none() && !ui.ctx().memory(|m| m.focused().is_some())) {
                 self.start_settings = false;
             }
+            self.inline_find(ui);
         });
         ui.add_space(6.0);
         ui.separator();
@@ -71,8 +72,11 @@ impl KubedogApp {
                 }
                 p.text(r.left_center() + egui::vec2(20.0, 0.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(z(13.0)), TEXT_SUBTLE());
                 p.text(r.left_center() + egui::vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(z(14.5)), if on { TEXT_DEFAULT() } else { TEXT_MUTED() });
+                if find::section_matches(name) {
+                    p.circle_filled(r.right_center() - egui::vec2(u(7.0), 0.0), u(3.0), PRIMARY_TEXT());
+                }
                 if resp.clicked() {
-                    self.settings_section = name;
+                    self.select_found_section(name);
                 }
                 ui.add_space(2.0);
             }
