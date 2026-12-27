@@ -96,7 +96,7 @@ Find searches protected Secret values only after you reveal them. Click the filt
 
 ## Superpowers
 
-Superpowers add diagnostics for the tools running in your clusters. Choose **Auto**, **On** or **Off** in **Settings → Superpowers**. Start in **Incident Room → Needs a look** to see findings across enabled integrations.
+Search the [Superpowers catalog](https://pezzking.github.io/kubedog/superpowers/) to find diagnostics for the tools running in your clusters. Choose **Auto**, **On** or **Off** in **Settings → Superpowers**. Start in **Incident Room → Needs a look** to see findings across enabled integrations.
 
 | Investigate | Examples |
 |---|---|
