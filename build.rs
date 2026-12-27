@@ -7,8 +7,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // arm64 is built with zig (scripts/release.sh), which brings its own resource compiler; mingw has none for arm64.
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+    // The cross-build in scripts/release.sh needs zig rc. Native MSVC builds use the Windows SDK.
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
         if let Err(e) = with_zig() {
             println!("cargo:warning=no icon in kubedog.exe: {e}");
         }
