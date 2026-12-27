@@ -77,44 +77,24 @@ impl KubedogApp {
         if open && ui.input(|i| i.pointer.any_pressed()) && !in_list && !mouse.is_some_and(|m| r.rect.contains(m)) {
             open = false;
         }
-        let list: Vec<String> = offered(&self.prefs.filters, if all { "" } else { &self.search }).into_iter().map(String::from).collect();
+        let shot = self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_FILTERHISTORY").is_ok();
+        let list: Vec<String> = if shot {
+            open = true;
+            ["web", "namespace:shop", "status:running", "name:worker", "label:app=web", "restarts:>3"].map(String::from).to_vec()
+        } else { offered(&self.prefs.filters, if all { "" } else { &self.search }).into_iter().map(String::from).collect() };
         let mut rect = None;
         if open && !list.is_empty() && !offering {
             let (mut take, mut drop): (Option<String>, Option<String>) = (None, None);
-            let w = r.rect.width();
-            let area = egui::Area::new(r.id.with("history")).order(egui::Order::Foreground).fixed_pos(r.rect.left_bottom() + egui::vec2(0.0, 3.0)).show(ui.ctx(), |ui| {
-                Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_DEFAULT())).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(4)).show(ui, |ui| {
-                    ui.set_width(w - 8.0);
-                    ui.label(RichText::new("Last filters").size(z(11.5)).color(TEXT_PLACEHOLDER()));
-                    for t in &list {
-                        let (row, resp) = ui.allocate_exact_size(egui::vec2(w - 8.0, u(24.0)), Sense::click());
-                        let side = u(22.0);
-                        let spot = egui::Rect::from_min_max(egui::pos2(row.right() - side, row.top()), row.max);
-                        let x = ui.interact(spot, resp.id.with("forget"), Sense::click()).on_hover_text("Forget this filter");
-                        let p = ui.painter();
-                        if resp.hovered() || x.hovered() {
-                            p.rect_filled(row, CornerRadius::same(4), BG_HOVER());
-                        }
-                        let text_clip = egui::Rect::from_min_max(row.min, egui::pos2(spot.left() - 2.0, row.bottom()));
-                        p.with_clip_rect(text_clip).text(row.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, t, FontId::proportional(z(13.5)), TEXT_DEFAULT());
-                        let (c, d) = (spot.center(), u(3.2));
-                        if x.hovered() {
-                            p.circle_filled(c, u(8.0), BG_SELECTED());
-                        }
-                        let s = Stroke::new(1.4, if x.hovered() { TEXT_DEFAULT() } else { TEXT_SUBTLE() });
-                        p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], s);
-                        p.line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], s);
-                        if x.clicked() {
-                            drop = Some(t.clone());
-                        } else if resp.clicked() {
-                            take = Some(t.clone());
-                        }
-                        // The whole of a long one is in its tip.
-                        resp.on_hover_text(t);
+            rect = Some(dropdown::list(ui, r, "history", "Recent filters", |ui| {
+                for t in &list {
+                    let (clicked, remove) = dropdown::row(ui, t, dropdown::End::Remove("Forget this filter"));
+                    if remove {
+                        drop = Some(t.clone());
+                    } else if clicked {
+                        take = Some(t.clone());
                     }
-                });
-            });
-            rect = Some(area.response.rect);
+                }
+            }));
             if let Some(t) = drop {
                 if forget(&mut self.prefs.filters, &t) {
                     self.save();

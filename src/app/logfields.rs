@@ -436,7 +436,7 @@ pub(super) fn marks_menu(ui: &mut Ui, list: &[(u8, usize, String, bool)]) -> (Op
     if list.is_empty() {
         return (None, false);
     }
-    ui.menu_button(RichText::new(format!("Marked {}", list.len())).size(z(12.5)).color(PRIMARY_TEXT()), |ui| {
+    dropdown::menu(ui, RichText::new(format!("Marked {}", list.len())).size(z(12.5)).color(PRIMARY_TEXT()), |ui| {
         ui.set_max_width(u(520.0));
         egui::ScrollArea::vertical().max_height(u(360.0)).show(ui, |ui| {
             for (pi, n, t, shown) in list {

@@ -506,8 +506,9 @@ impl KubedogApp {
         let r = filter_styled(ui, &mut b.text, hint, width, 6, None);
         let mut refocus=false;
         if applies {
-            ui.menu_button(RichText::new("+").size(z(18.0)).strong(), |ui| {
-                ui.set_width(u(260.0));
+            dropdown::menu(ui, RichText::new("+").size(z(18.0)).strong(), |ui| {
+                ui.set_width(dropdown::field_width(ui, &r));
+                dropdown::heading(ui, "Add filter");
                 let mode=b.chips.iter().find(|c|c.key=="match").map(|c|c.val.clone()).unwrap_or_default();
                 ui.horizontal(|ui|{
                     for (value,label) in [("","Auto"),("all","AND"),("any","OR")] {
@@ -516,14 +517,15 @@ impl KubedogApp {
                             if !value.is_empty(){b.chips.insert(0,Chip{key:"match".into(),val:value.into(),not:false});}
                         }
                     }
+                    dropdown::help(ui, "Auto accepts any value within a field and combines different fields.\nAND requires every filter. OR accepts any filter. Exclusions always apply.");
                 });
-                ui.label(RichText::new("Auto combines fields and accepts any value within a field.").size(z(12.0)).color(TEXT_MUTED()));
                 ui.checkbox(&mut b.exclude,"Exclude the next filter");
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(u(260.0)).show(ui,|ui|{
+                let rows = ui.spacing().interact_size.y * 9.0 + ui.spacing().item_spacing.y * 8.0;
+                egui::ScrollArea::vertical().max_height(rows).show(ui,|ui|{
                     for (key,field) in &keys{
                         if *field==Field::Mode{continue}
-                        if ui.selectable_label(false,if *field==Field::Text{"Any text"}else{key}).clicked(){
+                        if dropdown::row(ui, if *field == Field::Text { "Any text" } else { key }, dropdown::End::Plain).0 {
                             let prefix=if b.exclude{"-"}else{""};
                             b.text=format!("{} {prefix}{key}:",b.text.trim()).trim_start().to_string();
                             b.exclude=false;
@@ -533,7 +535,7 @@ impl KubedogApp {
                     }
                 });
                 ui.separator();
-                if ui.button("Clear all filters").clicked(){b.text.clear();b.chips.clear();b.exclude=false;ui.close();}
+                if dropdown::row(ui, "Clear all filters", dropdown::End::Plain).0 {b.text.clear();b.chips.clear();b.exclude=false;ui.close();}
             }).response.on_hover_text("Add filter");
         }
         if refocus{
@@ -602,30 +604,14 @@ impl KubedogApp {
             return (None, None);
         }
         let mut take = None;
-        let w = r.rect.width().max(u(300.0));
-        let area = egui::Area::new(r.id.with("offers")).order(egui::Order::Foreground).fixed_pos(r.rect.left_bottom() + egui::vec2(0.0, 3.0)).show(ui.ctx(), |ui| {
-            Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_DEFAULT())).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(4)).show(ui, |ui| {
-                ui.set_width(w - 8.0);
-                ui.label(RichText::new("Filter by").size(z(11.5)).color(TEXT_PLACEHOLDER()));
-                for o in list {
-                    let (row, resp) = ui.allocate_exact_size(egui::vec2(w - 8.0, u(24.0)), Sense::click());
-                    let p = ui.painter();
-                    if resp.hovered() {
-                        p.rect_filled(row, CornerRadius::same(4), BG_HOVER());
-                    }
-                    let note_w = if o.note.is_empty() { 0.0 } else { u(70.0) };
-                    let clip = egui::Rect::from_min_max(row.min, egui::pos2(row.right() - note_w - 4.0, row.bottom()));
-                    p.with_clip_rect(clip).text(row.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, &o.shown, FontId::proportional(z(13.5)), TEXT_DEFAULT());
-                    if !o.note.is_empty() {
-                        p.text(row.right_center() - egui::vec2(6.0, 0.0), egui::Align2::RIGHT_CENTER, &o.note, FontId::proportional(z(11.5)), TEXT_PLACEHOLDER());
-                    }
-                    if resp.on_hover_text(&o.shown).clicked() {
-                        take = Some(o.put.clone());
-                    }
+        let rect = dropdown::list(ui, r, "offers", "Filter by", |ui| {
+            for o in list {
+                if dropdown::row(ui, &o.shown, dropdown::End::Note(&o.note)).0 {
+                    take = Some(o.put.clone());
                 }
-            });
+            }
         });
-        (take, Some(area.response.rect))
+        (take, Some(rect))
     }
 }
 

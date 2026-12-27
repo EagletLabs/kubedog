@@ -401,7 +401,7 @@ impl KubedogApp {
     pub(super) fn log_download_button(&self, ui: &mut Ui, split: bool) -> Option<Pick> {
         let busy = matches!(self.log_save.status, Status::Busy(_));
         let counts = |s: &Self| if split { s.split_save_counts() } else { s.log_save_counts() };
-        let r = ui.menu_button("Download ▾", |ui| {
+        let r = dropdown::menu(ui, "Download ▾", |ui| {
             let (all, with) = counts(self);
             self.log_download_menu(ui, all, with, busy, split)
         });

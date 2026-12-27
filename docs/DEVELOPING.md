@@ -17,6 +17,16 @@ they never read your kubeconfig or reach a cluster; a test that needs one names 
 When several people or tools build at once, give each its own `CARGO_TARGET_DIR`, so they don't relink and run the
 same test program in one folder.
 
+## Shared controls
+
+Reuse existing components across Kubedog wherever the interaction is the same. Extend the shared component
+before adding a page-specific version. Use `dropdown::menu` for menu buttons and `dropdown::list` for lists
+anchored to a text field. Use the same headings and rows in related menus. Show a tooltip for clipped text
+or a control that needs explanation. Keep popup borders, padding, corner radius and shadow in the theme.
+Check the result in dark and light themes, at a compact width and with larger text.
+
+Use `KUBEDOG_SHOT_FILTERHISTORY=1` on a list screenshot to preview Recent filters with sample entries.
+
 ## Making a release
 
 ```sh

@@ -468,6 +468,7 @@ impl Dock {
                                     }
                                     let r = r.on_hover_text(format!("{}\nRight-click for more", s.title));
                                     r.context_menu(|ui| {
+                                        super::dropdown::style(ui);
                                         if ui.button("Close").clicked() {
                                             todo = Some(TabDo::Close(i));
                                         }

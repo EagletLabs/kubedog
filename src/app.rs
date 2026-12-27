@@ -108,6 +108,7 @@ mod relogin;
 mod side;
 mod rowmenu;
 mod favs;
+mod dropdown;
 mod filters;
 mod find;
 use find::SearchUi;
@@ -5727,6 +5728,7 @@ impl KubedogApp {
                             }
                             if movable {
                                 r.on_hover_text("Click to sort · drag to move · right-click for more").context_menu(|ui| {
+                                    dropdown::style(ui);
                                     if !columns::is_fixed(h) && ui.button(format!("Hide “{h}”")).clicked() {
                                         col_action = Some(ColAction::Hide(h.to_string()));
                                     }
@@ -5967,6 +5969,7 @@ impl KubedogApp {
                         // (Not on rows of an earlier run: what they name may be gone.)
                         for resp in std::iter::once(row.response()).chain(name_resp.take()).filter(|_| !old) {
                             resp.context_menu(|ui| {
+                                dropdown::style(ui);
                                 menu_on = Some(k3.clone());
                                 if let Some(d) = self.row_menu(ui, &here, picked) {
                                     menu_do = Some(d);
@@ -6991,7 +6994,7 @@ impl KubedogApp {
                         self.open_shell(sel, containers.first().map(|s| s.as_str()).unwrap_or(""));
                     }
                 } else {
-                    ui.menu_button("Shell ▾", |ui| {
+                    dropdown::menu(ui, "Shell ▾", |ui| {
                         for c in &containers {
                             if ui.button(c).clicked() {
                                 self.open_shell(sel, c);

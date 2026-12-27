@@ -642,7 +642,7 @@ impl KubedogApp {
                         split = Some(split::SplitKind::Shells);
                     }
                 }
-                ui.menu_button(RichText::new("Select…").size(z(13.0)), |ui| {
+                dropdown::menu(ui, RichText::new("Select…").size(z(13.0)), |ui| {
                     ui.set_min_width(u(170.0));
                     let mut l = vec![("All shown", "all")];
                     if what == What::Kind(Kind::Pods) {

@@ -151,13 +151,13 @@ The short version is in the [README](../README.md). This is the whole list.
   - In Settings, dots beside section names suggest where to look. In AI chat, focus the conversation to search it locally.
     In a terminal, Cmd+F on Mac or Ctrl+Shift+F on Windows and Linux searches a snapshot of scrollback.
     Escape returns to the live shell. Ctrl+F stays available to the shell on Windows and Linux.
-  - The **+** beside the filter box offers fields, Any text, exclusions and Clear all filters. Auto accepts any of the values
+  - The **+** beside the filter box offers fields, Any text, exclusions and Clear all filters. Hover over the information icon for help. Auto accepts any of the values
     for one field and combines different fields. AND (`match:all`) requires every positive condition, while
     OR (`match:any`) accepts any one. Exclusions always apply. Separate plain words can match different
     columns. Use `text:web` to make a removable text chip or `-text:web` to exclude matching rows.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
-    with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
-    stay on this computer and aren't in the settings file.
+    with it, or press Enter). A click in the box opens **Recent filters**. Pick a row to reuse it or click its × to forget it.
+    Filters stay on this computer and aren't in the settings file.
   - **Chips in the Filter box:** on the lists of objects, `key:value` words become chips in front of the box, each
     with an x: `namespace:shop` (or `ns:`), `name:web`, `status:crash`, `node:node-1`, `label:app=web` (or
     `label:app`), `cluster:shop`, and any column of the list by its name with dashes (`restarts:>3`, `age:>1d`,

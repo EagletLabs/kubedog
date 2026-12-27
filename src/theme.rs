@@ -304,6 +304,10 @@ pub fn install(ctx: &egui::Context) {
     v.window_stroke = Stroke::new(1.0, BORDER_DEFAULT());
     v.window_corner_radius = CornerRadius::same(8);
     v.menu_corner_radius = CornerRadius::same(6);
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 3], blur: 10, spread: 0,
+        color: Color32::from_black_alpha(if pal.dark { 88 } else { 42 }),
+    };
     v.override_text_color = None;
     v.hyperlink_color = PRIMARY_TEXT();
     v.selection.bg_fill = tint().selection;
@@ -343,6 +347,8 @@ pub fn install(ctx: &egui::Context) {
     set_text_scale(content);
     ctx.all_styles_mut(|s| {
         s.text_styles = text_styles(content);
+        s.spacing.menu_margin = egui::Margin::same(5);
+        s.spacing.menu_spacing = 3.0;
         s.spacing.item_spacing = egui::vec2(8.0, 5.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         // The room a menu gets when it opens: egui's 400 cuts a long pulldown off after about thirteen rows, however

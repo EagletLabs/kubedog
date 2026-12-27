@@ -818,7 +818,7 @@ impl KubedogApp {
                 }
             } else {
                 let l = self.active.clone();
-                ui.menu_button("+", |ui| {
+                dropdown::menu(ui, "+", |ui| {
                     for c in l {
                         for (k, name) in &kinds {
                             let t = if kinds.len() > 1 { format!("{} · {name}", ctx_label(&c)) } else { ctx_label(&c) };

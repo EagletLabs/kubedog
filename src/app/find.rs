@@ -66,7 +66,7 @@ impl Highlight {
 
     fn menu(ui: &mut Ui) {
         let current = Self::selected(ui);
-        ui.label("Highlight");
+        dropdown::heading(ui, "Highlight");
         for (style, name) in [
             (Self::Gold, "Gold"),
             (Self::Blue, "Blue"),
@@ -295,7 +295,7 @@ impl Find {
                 self.ticks.clear();
             }
             if narrow {
-                ui.menu_button("…", |ui| {
+                dropdown::menu(ui, "…", |ui| {
                     ui.label(if self.error {
                         "Invalid pattern".into()
                     } else if self.count == 0 {
@@ -321,7 +321,7 @@ impl Find {
                 });
                 return;
             }
-            ui.menu_button(
+            dropdown::menu(ui,
                 RichText::new("●").color(Highlight::selected(ui).color()),
                 Highlight::menu,
             )

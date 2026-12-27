@@ -131,7 +131,7 @@ impl KubedogApp {
             let running = o.is_some_and(|o| o["status"]["phase"] == "Running");
             let containers: Vec<String> = o.and_then(|o| o["spec"]["containers"].as_array()).map(|l| l.iter().filter_map(|c| c["name"].as_str().map(String::from)).collect()).unwrap_or_default();
             if running && containers.len() > 1 {
-                ui.menu_button(RichText::new("  Shell").size(z(13.5)), |ui| {
+                dropdown::menu(ui, RichText::new("  Shell").size(z(13.5)), |ui| {
                     for c in &containers {
                         if item(ui, c, false) {
                             put(RowDo::Shell(sel.clone(), c.clone()));

@@ -164,7 +164,7 @@ impl KubedogApp {
 
     pub(super) fn log_display_menu(&mut self, ui: &mut Ui, source: Option<&str>, split: bool, restart: &mut bool) -> bool {
         let mut resized = false;
-        ui.menu_button("Display ▾", |ui| {
+        dropdown::menu(ui, "Display ▾", |ui| {
             if ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)").changed() && !split {
                 // Split streams already include timestamps for merging.
                 *restart = true;
