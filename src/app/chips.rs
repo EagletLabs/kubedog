@@ -472,10 +472,41 @@ impl KubedogApp {
             b.text = t;
             b.keys_of = keys_id;
         }
+        // As many chips as there's room for in the top bar (the box, the count and the buttons on the right keep
+        // theirs); the others behind a "+N", whose click puts them back in the box to be read and changed there.
+        let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
+        let reserved = u(if applies { 336.0 } else { 300.0 });
+        let room = ui.available_width() - u(170.0) - reserved;
+        let fit = fit_chips(&widths, room, u(44.0));
+        let mut drop: Option<usize> = None;
+        for (i, c) in b.chips.iter().enumerate().take(fit) {
+            if chip_pill(ui, c, applies) {
+                drop = Some(i);
+            }
+        }
+        if fit < b.chips.len() {
+            let hidden: Vec<String> = b.chips[fit..].iter().map(Chip::text).collect();
+            let more = ui
+                .add(egui::Button::new(RichText::new(format!("+{}", hidden.len())).size(z(12.5)).color(PRIMARY_TEXT())).fill(PRIMARY_TEXT().gamma_multiply(0.13)).corner_radius(CornerRadius::same(10)))
+                .on_hover_text(format!("{}\n\nClick to put these in the box", hidden.join("\n")));
+            if more.clicked() {
+                let words = std::mem::take(&mut b.text);
+                b.text = format!("{} {}", hidden.join(" "), words).trim_end().to_string();
+                b.chips.truncate(fit);
+            }
+        }
+        if let Some(i) = drop {
+            b.chips.remove(i);
+        }
+        let width = if b.chips.is_empty() { 292.0 } else if fit < b.chips.len() { 170.0 } else { (room + u(170.0) - widths.iter().sum::<f32>()).clamp(170.0, 220.0) };
+        // A small window: the box gives way, so the buttons on the right stay clear of it.
+        let width = width.min((ui.available_width() - reserved).max(110.0));
+        let empty_before = b.text.is_empty();
+        let hint = if b.chips.is_empty() { "Filter, or namespace: status: label:…" } else { "More…" };
+        let r = filter_styled(ui, &mut b.text, hint, width, 6, None);
         let mut refocus=false;
         if applies {
-            let caption=if ui.available_width()>u(680.0){"+ Add filter"}else{"+ Filter"};
-            ui.menu_button(caption,|ui|{
+            ui.menu_button(RichText::new("+").size(z(18.0)).strong(), |ui| {
                 ui.set_width(u(260.0));
                 let mode=b.chips.iter().find(|c|c.key=="match").map(|c|c.val.clone()).unwrap_or_default();
                 ui.horizontal(|ui|{
@@ -503,39 +534,8 @@ impl KubedogApp {
                 });
                 ui.separator();
                 if ui.button("Clear all filters").clicked(){b.text.clear();b.chips.clear();b.exclude=false;ui.close();}
-            });
+            }).response.on_hover_text("Add filter");
         }
-        // As many chips as there's room for in the top bar (the box, the count and the buttons on the right keep
-        // theirs); the others behind a "+N", whose click puts them back in the box to be read and changed there.
-        let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
-        let room = ui.available_width() - u(170.0) - u(300.0);
-        let fit = fit_chips(&widths, room, u(44.0));
-        let mut drop: Option<usize> = None;
-        for (i, c) in b.chips.iter().enumerate().take(fit) {
-            if chip_pill(ui, c, applies) {
-                drop = Some(i);
-            }
-        }
-        if fit < b.chips.len() {
-            let hidden: Vec<String> = b.chips[fit..].iter().map(Chip::text).collect();
-            let more = ui
-                .add(egui::Button::new(RichText::new(format!("+{}", hidden.len())).size(z(12.5)).color(PRIMARY_TEXT())).fill(PRIMARY_TEXT().gamma_multiply(0.13)).corner_radius(CornerRadius::same(10)))
-                .on_hover_text(format!("{}\n\nClick to put these in the box", hidden.join("\n")));
-            if more.clicked() {
-                let words = std::mem::take(&mut b.text);
-                b.text = format!("{} {}", hidden.join(" "), words).trim_end().to_string();
-                b.chips.truncate(fit);
-            }
-        }
-        if let Some(i) = drop {
-            b.chips.remove(i);
-        }
-        let width = if b.chips.is_empty() { 292.0 } else if fit < b.chips.len() { 170.0 } else { (room + u(170.0) - widths.iter().sum::<f32>()).clamp(170.0, 220.0) };
-        // A small window: the box gives way, so the buttons on the right stay clear of it.
-        let width = width.min((ui.available_width() - u(300.0)).max(110.0));
-        let empty_before = b.text.is_empty();
-        let hint = if b.chips.is_empty() { "Filter, or namespace: status: label:…" } else { "More…" };
-        let r = filter_styled(ui, &mut b.text, hint, width, 6, None);
         if refocus{
             r.request_focus();
             if let Some(mut st)=egui::TextEdit::load_state(ui.ctx(),r.id){

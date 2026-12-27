@@ -151,7 +151,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - In Settings, dots beside section names suggest where to look. In AI chat, focus the conversation to search it locally.
     In a terminal, Cmd+F on Mac or Ctrl+Shift+F on Windows and Linux searches a snapshot of scrollback.
     Escape returns to the live shell. Ctrl+F stays available to the shell on Windows and Linux.
-  - **+ Add filter** offers fields, Any text, exclusions and Clear all filters. Auto accepts any of the values
+  - The **+** beside the filter box offers fields, Any text, exclusions and Clear all filters. Auto accepts any of the values
     for one field and combines different fields. AND (`match:all`) requires every positive condition, while
     OR (`match:any`) accepts any one. Exclusions always apply. Separate plain words can match different
     columns. Use `text:web` to make a removable text chip or `-text:web` to exclude matching rows.
