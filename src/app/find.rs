@@ -215,16 +215,16 @@ impl Find {
             } else {
                 340.0
             };
-            let field_width = (ui.available_width() - u(if inline { reserve } else { 0.0 }))
-                .clamp(24.0, u(220.0));
             if inline {
-                let gap = ((width - field_width) * 0.5)
-                    .min(width - field_width - u(if controls { reserve } else { 0.0 }))
-                    .max(0.0);
-                if gap > 4.0 {
-                    drag_area(ui, gap - 4.0, height);
+                // Leave room for the controls even when idle so typing never moves the field.
+                let gap = (width - u(reserve + 120.0)).clamp(0.0, u(48.0));
+                let spacing = ui.spacing().item_spacing.x;
+                if gap > spacing + 4.0 {
+                    drag_area(ui, gap - spacing, height);
                 }
             }
+            let field_width = (ui.available_width() - u(if inline { reserve } else { 0.0 }))
+                .clamp(24.0, u(220.0));
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
                     .id_salt(("find", title))

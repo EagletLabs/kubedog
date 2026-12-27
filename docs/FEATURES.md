@@ -141,7 +141,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - **Find in the current pane** with Cmd+F on Mac or Ctrl+F on Windows and Linux. Lists and logs focus
     their existing filter. In logs, choose Highlight only to keep the surrounding lines. Cmd+K or Ctrl+K
     still searches pages and objects across Kubedog.
-  - On detail pages the centered Find field stays in the navigation row. Click it to show the controls.
+  - On detail pages the Find field stays in the navigation row. Click it to show the controls.
     The coloured dot offers gold, blue, green, pink, a red outline or a purple underline. The choice lasts
     for this session. On narrow windows, open the … menu to see the controls.
   - In the Find bar, use **Aa** for exact case and `.*` for a regular expression. Enter or F3 moves to
