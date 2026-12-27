@@ -80,7 +80,7 @@ pub(super) fn cluster_choices() -> Vec<&'static str> {
 
 /// Whether a line is in the file: its level isn't switched off, and it has the text (in small letters; "" is any).
 pub(super) fn keeps(text: &str, level: Level, hidden: &HashSet<Level>, filter: &str) -> bool {
-    !hidden.contains(&level) && (filter.is_empty() || text.to_lowercase().contains(filter))
+    !hidden.contains(&level) && (filter.is_empty() || logparse::matches_filter(text,filter))
 }
 
 /// The lines of a log as they're shown (with where they're from only when that's shown) that go in the file.

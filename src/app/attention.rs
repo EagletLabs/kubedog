@@ -705,7 +705,7 @@ impl KubedogApp {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         pill(ui, if reading { "Still reading" } else { "All well" }, if reading { INFO() } else { SUCCESS() });
-                        ui.label(RichText::new(if reading { "what the superpowers found in your clusters is still being read" } else { "nothing is failing or waiting for someone in what was looked at" }).size(z(12.5)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new(if reading { "what the superpowers found in your clusters is still being read" } else { "nothing is failing or waiting for someone in what was looked at" }).size(z(12.5)).color(TEXT_SUBTLE()));
                     });
                 });
                 ui.add_space(12.0);

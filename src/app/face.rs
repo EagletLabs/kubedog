@@ -92,7 +92,7 @@ pub(super) fn show(ui: &mut Ui, f: &Face, side: Side) -> Option<Selected> {
             label_at(ui, p, egui::pos2(r.left() + u(30.0), r.top() + u(36.0)), &f.sub, 12.5, TEXT_SUBTLE(), room);
         }
         for n in &f.notes {
-            ui.add(egui::Label::new(RichText::new(n).size(z(13.0)).color(col)).wrap());
+            ui.find_add(egui::Label::new(RichText::new(n).size(z(13.0)).color(col)).wrap());
         }
         if !f.pills.is_empty() {
             ui.add_space(8.0);
@@ -184,13 +184,13 @@ pub(super) fn meta(ui: &mut Ui, key: &str, refs: &[Ref], o: &Value) -> Option<Se
                         ui.set_width(w - 32.0);
                         if n == 0 {
                             ui.add_space(u(6.0));
-                            ui.label(RichText::new("None").size(z(12.5)).color(TEXT_PLACEHOLDER()));
+                            ui.find_label(RichText::new("None").size(z(12.5)).color(TEXT_PLACEHOLDER()));
                             return;
                         }
                         // Long lists show their start.
                         let all_id = egui::Id::new(("meta-all", key, i));
                         let mut all = ui.data(|d| d.get_temp::<bool>(all_id).unwrap_or(false));
-                        let max = if all { n } else { n.min(14) };
+                        let max = if all || find::active() { n } else { n.min(14) };
                         match i {
                             0 => refs.iter().take(max).enumerate().for_each(|(j, r)| {
                                 if j == 0 || refs[j - 1].0 != r.0 {
@@ -206,7 +206,7 @@ pub(super) fn meta(ui: &mut Ui, key: &str, refs: &[Ref], o: &Value) -> Option<Se
                         }
                         if n > 14 {
                             ui.add_space(u(6.0));
-                            if ui.add(egui::Label::new(RichText::new(if all { "show fewer".to_string() } else { format!("show all {n}") }).size(z(12.0)).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if ui.find_add(egui::Label::new(RichText::new(if all { "show fewer".to_string() } else { format!("show all {n}") }).size(z(12.0)).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 all = !all;
                                 ui.data_mut(|d| d.insert_temp(all_id, all));
                             }
@@ -259,7 +259,7 @@ fn pair_row(ui: &mut Ui, key: &str, k: &str, v: &str, line: bool) {
     job.wrap.break_anywhere = true;
     let g = ui.painter().layout_job(job);
     let wide = g.elided || flat.chars().count() > 1200 || v.trim().lines().count() > 3;
-    let mut opened = wide && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let mut opened = wide && (find::matches(v) || ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)));
     let (r, resp) = ui.allocate_exact_size(egui::vec2(w, if opened { u(23.0) } else { u(22.0) + g.size().y + u(6.0) }), Sense::click());
     split_line(ui, r, line);
     if resp.hovered() {
@@ -277,13 +277,14 @@ fn pair_row(ui: &mut Ui, key: &str, k: &str, v: &str, line: bool) {
         }
     }
     if !opened {
+        find::mark(ui,egui::pos2(r.left(),r.top()+u(22.0)),&g);
         ui.painter().galley(egui::pos2(r.left(), r.top() + u(22.0)), g, col);
     } else {
         let t = serde_json::from_str::<Value>(v).ok().filter(|j| j.is_object() || j.is_array()).and_then(|j| serde_json::to_string_pretty(&j).ok()).unwrap_or_else(|| v.to_string());
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical().id_salt(("meta-text", key, k)).max_height(u(320.0)).min_scrolled_height(u(320.0)).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(truncate(&t, 20_000)).monospace().size(z(11.5)).color(TEXT_MUTED())).wrap());
+                ui.find_add(egui::Label::new(RichText::new(truncate(&t, 20_000)).monospace().size(z(11.5)).color(TEXT_MUTED())).wrap());
             });
         });
         ui.add_space(u(6.0));

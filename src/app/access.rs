@@ -126,7 +126,8 @@ impl KubedogApp {
         // The other way round.
         card(ui, |ui| {
             panel(ui, "What can this one do?", "part of an account's, user's or group's name");
-            filter_box(ui, &mut self.security.who, "name", u(320.0));
+            let find_field = filter_box(ui, &mut self.security.who, "name", u(320.0));
+            if self.focus_search {find_field.request_focus();self.focus_search=false;}
         });
         let q = self.security.who.trim().to_lowercase();
         if q.len() >= 2 {

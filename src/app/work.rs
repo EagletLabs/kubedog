@@ -199,7 +199,7 @@ pub(super) fn meter(ui: &mut Ui, label: &str, n: f64, of: f64, words: &str, col:
 }
 
 pub(super) fn said(ui: &mut Ui, text: &str, col: Color32) {
-    ui.add(egui::Label::new(RichText::new(text).size(z(12.5)).color(col)).wrap());
+    ui.find_add(egui::Label::new(RichText::new(text).size(z(12.5)).color(col)).wrap());
 }
 
 impl KubedogApp {
@@ -751,7 +751,7 @@ impl KubedogApp {
                 if !init {
                     w.push(if checks.is_empty() { "no probes".to_string() } else { format!("probes: {}", checks.join(", ")) });
                 }
-                ui.add(egui::Label::new(RichText::new(w.join(" · ")).size(z(12.0)).color(TEXT_SUBTLE())).truncate());
+                ui.find_add(egui::Label::new(RichText::new(w.join(" · ")).size(z(12.0)).color(TEXT_SUBTLE())).truncate());
             });
         });
     }

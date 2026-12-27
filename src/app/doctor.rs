@@ -423,9 +423,9 @@ impl KubedogApp {
             let took = self.took_said();
             if !took.is_empty() {
                 ui.add_space(8.0);
-                ui.label(RichText::new("How long the last reads took").size(z(12.5)).color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new("How long the last reads took").size(z(12.5)).color(TEXT_DEFAULT()));
                 for line in took {
-                    ui.label(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE()));
                 }
             }
             // Where the time goes: starting kubectl, the way to the cluster, or the size of the lists.
@@ -434,19 +434,19 @@ impl KubedogApp {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Where the time goes").size(z(12.5)).color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new("Where the time goes").size(z(12.5)).color(TEXT_DEFAULT()));
                 if self.speed.running {
-                    ui.label(RichText::new("measuring…").size(z(12.0)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("measuring…").size(z(12.0)).color(TEXT_SUBTLE()));
                 } else if button(ui, if self.speed.start.is_some() { "Measure again" } else { "Measure" }, false, false) {
                     self.speed_measure();
                 }
             });
             for line in live::speed_lines(&self.speed, self.active.len() > 1) {
-                ui.add(egui::Label::new(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE())).wrap());
+                ui.find_add(egui::Label::new(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE())).wrap());
             }
             if self.speed.start.is_some() && !self.speed.running {
                 let report=self.timing_summary();
-                ui.add(egui::Label::new(RichText::new(&report).size(z(12.0)).color(TEXT_MUTED())).wrap());
+                ui.find_add(egui::Label::new(RichText::new(&report).size(z(12.0)).color(TEXT_MUTED())).wrap());
                 if button(ui,"Copy timings without cluster names",false,false){ui.ctx().copy_text(report);}
             } else if !self.speed.running {
                 settings::hint(ui,"Measures kubectl startup and each cluster separately. Open Pods, Deployments and Events to include their read times.");
@@ -483,13 +483,13 @@ impl KubedogApp {
                 match (&facts, self.doctor.running) {
                     (Some(_), _) => {
                         let (tone, text) = heading(&list);
-                        ui.label(RichText::new(text).size(z(15.0)).strong().color(if tone == Tone::Success { TEXT_DEFAULT() } else { crate::theme::tone_color(tone) }));
+                        ui.find_label(RichText::new(text).size(z(15.0)).strong().color(if tone == Tone::Success { TEXT_DEFAULT() } else { crate::theme::tone_color(tone) }));
                     }
                     (None, true) => {
-                        ui.label(RichText::new("Checking…").size(z(15.0)).strong().color(TEXT_DEFAULT()));
+                        ui.find_label(RichText::new("Checking…").size(z(15.0)).strong().color(TEXT_DEFAULT()));
                     }
                     (None, false) => {
-                        ui.label(RichText::new(if self.demo { "Not checked: this is the demo." } else { "Not checked yet." }).size(z(15.0)).strong().color(TEXT_DEFAULT()));
+                        ui.find_label(RichText::new(if self.demo { "Not checked: this is the demo." } else { "Not checked yet." }).size(z(15.0)).strong().color(TEXT_DEFAULT()));
                     }
                 }
                 if self.doctor.running {
@@ -498,7 +498,7 @@ impl KubedogApp {
                     self.doctor_check();
                 }
                 if let (Some(t), false) = (self.doctor.at, self.doctor.running) {
-                    ui.label(RichText::new(format!("checked {} ago", kube::human_duration(t.elapsed().as_secs() as i64))).size(z(12.0)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new(format!("checked {} ago", kube::human_duration(t.elapsed().as_secs() as i64))).size(z(12.0)).color(TEXT_SUBTLE()));
                 }
             });
         });
@@ -513,11 +513,11 @@ impl KubedogApp {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(u(14.0), z(20.0)), Sense::hover());
                     ui.painter().circle_filled(r.center(), u(4.5), crate::theme::tone_color(c.tone));
                     ui.vertical(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&c.what).size(z(14.0)).strong().color(TEXT_DEFAULT())).wrap());
-                        ui.add(egui::Label::new(RichText::new(&c.found).size(z(13.0)).color(if matches!(c.tone, Tone::Danger | Tone::Warning) { crate::theme::tone_color(c.tone) } else { TEXT_MUTED() })).wrap());
+                        ui.find_add(egui::Label::new(RichText::new(&c.what).size(z(14.0)).strong().color(TEXT_DEFAULT())).wrap());
+                        ui.find_add(egui::Label::new(RichText::new(&c.found).size(z(13.0)).color(if matches!(c.tone, Tone::Danger | Tone::Warning) { crate::theme::tone_color(c.tone) } else { TEXT_MUTED() })).wrap());
                         if !c.fix.is_empty() {
                             ui.add_space(2.0);
-                            ui.add(egui::Label::new(RichText::new(format!("What to do: {}", c.fix)).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
+                            ui.find_add(egui::Label::new(RichText::new(format!("What to do: {}", c.fix)).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
                             if let Some(section) = c.to {
                                 if ui.small_button(format!("Open Settings > {section}")).clicked() {
                                     to = Some(section);

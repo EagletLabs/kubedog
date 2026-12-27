@@ -123,6 +123,7 @@ pub(super) fn text_icon_at(ui: &mut Ui, id: egui::Id, left: f32, y: f32, text: &
     let (gap, room) = (u(3.0), icon_room(size));
     let g = ui.painter().layout_no_wrap(cut(ui, text, &font, (max - room - gap).max(u(24.0))), font, col);
     let w = g.size().x;
+    super::find::mark(ui,egui::pos2(left, y - g.size().y / 2.0),&g);
     ui.painter().galley(egui::pos2(left, y - g.size().y / 2.0), g, col);
     copy_icon_at(ui, id, egui::pos2(left + w + gap + room / 2.0, y), size, copy, more).clicked()
 }
@@ -215,6 +216,7 @@ pub(super) fn show(ui: &mut Ui, a: &Addr, st: Style) -> Out {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         opened = true;
     }
+    super::find::mark(ui,tr.min,&g);
     ui.painter().galley(tr.min, g, col);
     let c = egui::pos2(r.right() - room / 2.0, r.center().y);
     let copied = copy_icon_at(ui, resp.id.with("copy"), c, st.size, a.copy, a.more).clicked();

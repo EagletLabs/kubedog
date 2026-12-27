@@ -742,7 +742,7 @@ impl KubedogApp {
             }
             let (d, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(d.center(), 3.5, context_color(&s.ctx));
-            ui.label(RichText::new(format!("{} · {}", ctx_label(&s.ctx), k.kind)).size(z(12.0)).color(TEXT_SUBTLE()));
+            ui.find_label(RichText::new(format!("{} · {}", ctx_label(&s.ctx), k.kind)).size(z(12.0)).color(TEXT_SUBTLE()));
             self.ai_corner(ui, obj.is_some());
         });
         if close || ui.input(|i| i.key_pressed(Key::Escape)) && self.dialog.is_none() {
@@ -751,11 +751,11 @@ impl KubedogApp {
         }
         ui.horizontal(|ui| {
             if k.namespaced {
-                ui.label(RichText::new(format!("{} /", s.ns)).size(z(22.0)).color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new(format!("{} /", s.ns)).size(z(22.0)).color(TEXT_SUBTLE()));
             }
-            ui.label(RichText::new(&s.name).size(z(22.0)).color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new(&s.name).size(z(22.0)).color(TEXT_DEFAULT()));
             if let Some(o) = &obj {
-                ui.label(RichText::new(kube::age(o["metadata"]["creationTimestamp"].as_str().unwrap_or(""))).size(z(13.0)).color(TEXT_PLACEHOLDER()));
+                ui.find_label(RichText::new(kube::age(o["metadata"]["creationTimestamp"].as_str().unwrap_or(""))).size(z(13.0)).color(TEXT_PLACEHOLDER()));
             }
         });
         ui.horizontal(|ui| {
@@ -791,7 +791,7 @@ impl KubedogApp {
                         ui.spinner();
                     }
                     Some((false, Err(e))) => {
-                        ui.label(RichText::new(e).color(DANGER()));
+                        ui.find_label(RichText::new(e).color(DANGER()));
                     }
                     Some((false, Ok(t))) => {
                         if button(ui, "Copy", false, false) {
@@ -800,7 +800,7 @@ impl KubedogApp {
                         }
                         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                             Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(t).monospace().size(z(12.5)).color(TEXT_DEFAULT())).extend());
+                                ui.find_add(egui::Label::new(RichText::new(t).monospace().size(z(12.5)).color(TEXT_DEFAULT())).extend());
                             });
                         });
                     }
@@ -813,26 +813,26 @@ impl KubedogApp {
                         ui.spinner();
                     }
                     Some((false, Err(e))) => {
-                        ui.label(RichText::new(e).color(DANGER()));
+                        ui.find_label(RichText::new(e).color(DANGER()));
                     }
                     Some((false, Ok(t))) => {
                         let mut items = kube::parse_items(&t).unwrap_or_default();
                         items.sort_by_key(|e| std::cmp::Reverse(e["lastTimestamp"].as_str().or(e["eventTime"].as_str()).unwrap_or("").to_string()));
                         if items.is_empty() {
-                            ui.label(RichText::new("No events for this object.").color(TEXT_SUBTLE()));
+                            ui.find_label(RichText::new("No events for this object.").color(TEXT_SUBTLE()));
                         }
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                             for e in items {
                                 card(ui, |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         let warn = e["type"].as_str() == Some("Warning");
-                                        ui.label(RichText::new(e["reason"].as_str().unwrap_or("")).strong().color(if warn { WARNING() } else { TEXT_DEFAULT() }));
-                                        ui.label(RichText::new(kube::age(e["lastTimestamp"].as_str().or(e["eventTime"].as_str()).unwrap_or(""))).size(z(12.0)).color(TEXT_SUBTLE()));
+                                        ui.find_label(RichText::new(e["reason"].as_str().unwrap_or("")).strong().color(if warn { WARNING() } else { TEXT_DEFAULT() }));
+                                        ui.find_label(RichText::new(kube::age(e["lastTimestamp"].as_str().or(e["eventTime"].as_str()).unwrap_or(""))).size(z(12.0)).color(TEXT_SUBTLE()));
                                         if let Some(n) = e["count"].as_i64().filter(|n| *n > 1) {
-                                            ui.label(RichText::new(format!("×{n}")).size(z(12.0)).color(TEXT_SUBTLE()));
+                                            ui.find_label(RichText::new(format!("×{n}")).size(z(12.0)).color(TEXT_SUBTLE()));
                                         }
                                     });
-                                    ui.add(egui::Label::new(RichText::new(e["message"].as_str().unwrap_or("")).color(TEXT_MUTED())).wrap());
+                                    ui.find_add(egui::Label::new(RichText::new(e["message"].as_str().unwrap_or("")).color(TEXT_MUTED())).wrap());
                                 });
                                 ui.add_space(4.0);
                             }
@@ -842,7 +842,7 @@ impl KubedogApp {
             }
             _ => {
                 let Some(o) = obj else {
-                    ui.label(RichText::new("This object is no longer in the list.").color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("This object is no longer in the list.").color(TEXT_SUBTLE()));
                     return;
                 };
                 self.custom_overview(ui, k, &s, &o);
@@ -875,23 +875,23 @@ impl KubedogApp {
             // Conditions.
             if let Some(conds) = o["status"]["conditions"].as_array().filter(|a| !a.is_empty()) {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("Conditions ({})", conds.len())).color(TEXT_SUBTLE()).strong());
+                ui.find_label(RichText::new(format!("Conditions ({})", conds.len())).color(TEXT_SUBTLE()).strong());
                 card(ui, |ui| {
                     for c in conds {
                         ui.horizontal_wrapped(|ui| {
                             let st = c["status"].as_str().unwrap_or("");
                             let good = st == "True";
-                            ui.label(RichText::new(if good { "✓" } else if st == "False" { "×" } else { "?" }).strong().color(if good { SUCCESS() } else if st == "False" { DANGER() } else { WARNING() }));
-                            ui.label(RichText::new(c["type"].as_str().unwrap_or("")).strong().color(TEXT_DEFAULT()));
+                            ui.find_label(RichText::new(if good { "✓" } else if st == "False" { "×" } else { "?" }).strong().color(if good { SUCCESS() } else if st == "False" { DANGER() } else { WARNING() }));
+                            ui.find_label(RichText::new(c["type"].as_str().unwrap_or("")).strong().color(TEXT_DEFAULT()));
                             if let Some(r) = c["reason"].as_str() {
-                                ui.label(RichText::new(r).size(z(12.5)).color(TEXT_MUTED()));
+                                ui.find_label(RichText::new(r).size(z(12.5)).color(TEXT_MUTED()));
                             }
                             if let Some(t) = c["lastTransitionTime"].as_str() {
-                                ui.label(RichText::new(format!("{} ago", kube::age(t))).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                                ui.find_label(RichText::new(format!("{} ago", kube::age(t))).size(z(12.0)).color(TEXT_PLACEHOLDER()));
                             }
                         });
                         if let Some(m) = c["message"].as_str().filter(|m| !m.is_empty()) {
-                            ui.add(egui::Label::new(RichText::new(truncate(m, 400)).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
+                            ui.find_add(egui::Label::new(RichText::new(truncate(m, 400)).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
                         }
                     }
                 });
@@ -909,10 +909,10 @@ impl KubedogApp {
                 let open = self.env_open.contains(&fold_key);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(if part == "spec" { "Spec" } else { "Status" }).color(TEXT_SUBTLE()).strong());
+                    ui.find_label(RichText::new(if part == "spec" { "Spec" } else { "Status" }).color(TEXT_SUBTLE()).strong());
                     if lines > 40 {
                         let t = if open { "▴ fold".to_string() } else { format!("▾ show all {lines} lines") };
-                        if ui.add(egui::Label::new(RichText::new(t).size(z(12.0)).color(PRIMARY_TEXT())).sense(Sense::click())).clicked() {
+                        if ui.find_add(egui::Label::new(RichText::new(t).size(z(12.0)).color(PRIMARY_TEXT())).sense(Sense::click())).clicked() {
                             if open {
                                 self.env_open.remove(&fold_key);
                             } else {
@@ -924,7 +924,7 @@ impl KubedogApp {
                 let shown: String = if lines > 40 && !open { text.lines().take(30).collect::<Vec<_>>().join("\n") + "\n…" } else { text };
                 Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(shown).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
+                    ui.find_add(egui::Label::new(RichText::new(shown).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
                 });
             }
             let own = &md["ownerReferences"][0];

@@ -57,7 +57,7 @@ impl KubedogApp {
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(left.shrink2(egui::vec2(10.0, 0.0))), |ui| {
             ui.add_space(10.0);
-            ui.label(RichText::new("Settings").size(z(20.0)).color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new("Settings").size(z(20.0)).color(TEXT_DEFAULT()));
             ui.add_space(12.0);
             for (name, icon) in SECTIONS {
                 let on = self.settings_section == name;
@@ -242,8 +242,8 @@ impl KubedogApp {
             let mut remove: Option<String> = None;
             for ns in &self.prefs.starred_namespaces {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("★").color(WARNING()));
-                    ui.label(RichText::new(ns).color(TEXT_DEFAULT()));
+                    ui.find_label(RichText::new("★").color(WARNING()));
+                    ui.find_label(RichText::new(ns).color(TEXT_DEFAULT()));
                     if ui.small_button("Unstar").clicked() {
                         remove = Some(ns.clone());
                     }
@@ -312,9 +312,9 @@ impl KubedogApp {
                     ctx_mark(ui.painter(), r, name);
                     ui.vertical(|ui| {
                         ui.set_width(320.0f32.min(ui.available_width() - 8.0).max(120.0));
-                        ui.add(egui::Label::new(RichText::new(name).size(z(13.5)).color(TEXT_DEFAULT())).truncate());
+                        ui.find_add(egui::Label::new(RichText::new(name).size(z(13.5)).color(TEXT_DEFAULT())).truncate());
                         let host = info.as_ref().map(|c| c.server.trim_start_matches("https://").to_string()).unwrap_or_default();
-                        ui.add(egui::Label::new(RichText::new(host).size(z(11.5)).color(TEXT_SUBTLE())).truncate());
+                        ui.find_add(egui::Label::new(RichText::new(host).size(z(11.5)).color(TEXT_SUBTLE())).truncate());
                     });
                     let mut alias = self.prefs.ctx_alias.get(name).cloned().unwrap_or_default();
                     if ui.add(egui::TextEdit::singleline(&mut alias).hint_text("Short name").char_limit(MAX_CLUSTER_NAME).desired_width(200.0)).changed() {
@@ -385,7 +385,7 @@ impl KubedogApp {
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Groups").size(z(17.0)).color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new("Groups").size(z(17.0)).color(TEXT_DEFAULT()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, "+ New group", false, false) {
                     let contexts = if self.connected { self.active.clone() } else { vec![] };
@@ -400,7 +400,7 @@ impl KubedogApp {
             Frame::new().stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(24)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No groups yet").size(z(15.0)).color(TEXT_DEFAULT()));
+                    ui.find_label(RichText::new("No groups yet").size(z(15.0)).color(TEXT_DEFAULT()));
                     hint(ui, "Make one here, or pick two or more clusters on the start page and save them as a group.");
                 });
             });
@@ -450,7 +450,7 @@ impl KubedogApp {
                     // Contexts no longer in any file are kept, so the group works again if they come back.
                     let gone = self.prefs.groups[gi].contexts.iter().filter(|c| !names.contains(c)).count();
                     if gone > 0 {
-                        ui.label(RichText::new(format!("+ {gone} not in your files")).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                        ui.find_label(RichText::new(format!("+ {gone} not in your files")).size(z(12.0)).color(TEXT_PLACEHOLDER()));
                     }
                 });
             });
@@ -531,7 +531,7 @@ impl KubedogApp {
                     ("level=warn msg=\"slow reply from upstream\" took=2.4s", Level::Warn),
                     ("level=error msg=\"connection refused\" retry=3", Level::Error),
                 ] {
-                    ui.add(egui::Label::new(log_job(&format!("{ts}{text}"), self.prefs.log_size, level_color(level), "")).extend());
+                    ui.find_add(egui::Label::new(log_job(&format!("{ts}{text}"), self.prefs.log_size, level_color(level), "")).extend());
                 }
             });
         });
@@ -585,7 +585,7 @@ fn settings_shortcuts(ui: &mut Ui) {
                             keycap(ui, k);
                         }
                     });
-                    ui.label(RichText::new(*what).color(TEXT_DEFAULT()));
+                    ui.find_label(RichText::new(*what).color(TEXT_DEFAULT()));
                 });
             }
         });
@@ -596,7 +596,9 @@ fn settings_shortcuts(ui: &mut Ui) {
         "Anywhere",
         &[
             (&["⌘K"], "Search pages and objects"),
-            (&["⌘F"], "Go to the filter box"),
+            (&["⌘F"], "Find in the current pane or focus its filter"),
+            (&["F3"], "Next match (Shift for previous)"),
+            (&[if cfg!(target_os="macos") {"⌘F"} else {"Ctrl+Shift+F"}], "Find in terminal scrollback"),
             (&["⌘A"], "Tick everything a list shows (⌘-click one, ⇧-click a range, Esc clears)"),
             (&["⌘R"], "Refresh now"),
             (if cfg!(target_os = "macos") { &["⌘[", "⌘←"] } else { &["Alt←"] }, "Back, as in a browser: from an object to its list, else to where you came from; also the mouse's back button"),
@@ -620,7 +622,7 @@ fn settings_shortcuts(ui: &mut Ui) {
                     keycap(ui, "G");
                     keycap(ui, k);
                 });
-                ui.label(RichText::new(*label).color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new(*label).color(TEXT_DEFAULT()));
             });
         }
     });
@@ -655,31 +657,31 @@ fn keycap(ui: &mut Ui, k: &str) {
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(6, 1))
         .show(ui, |ui| {
-            ui.label(RichText::new(k).size(z(12.5)).color(TEXT_MUTED()));
+            ui.find_label(RichText::new(k).size(z(12.5)).color(TEXT_MUTED()));
         });
 }
 
 pub(super) fn title(ui: &mut Ui, t: &str, sub: &str) {
-    ui.label(RichText::new(t).size(z(20.0)).color(TEXT_DEFAULT()));
+    ui.find_label(RichText::new(t).size(z(20.0)).color(TEXT_DEFAULT()));
     ui.add_space(2.0);
-    ui.add(egui::Label::new(RichText::new(sub).size(z(13.0)).color(TEXT_SUBTLE())).wrap());
+    ui.find_add(egui::Label::new(RichText::new(sub).size(z(13.0)).color(TEXT_SUBTLE())).wrap());
     ui.add_space(12.0);
 }
 
 pub(super) fn heading(ui: &mut Ui, t: &str) {
-    ui.label(RichText::new(t).size(z(15.0)).strong().color(TEXT_DEFAULT()));
+    ui.find_label(RichText::new(t).size(z(15.0)).strong().color(TEXT_DEFAULT()));
     ui.add_space(4.0);
 }
 
 pub(super) fn hint(ui: &mut Ui, t: &str) {
-    ui.add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
+    ui.find_add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
 }
 
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(220.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(220.0);
-            ui.label(RichText::new(label).color(TEXT_MUTED()));
+            ui.find_label(RichText::new(label).color(TEXT_MUTED()));
         });
         add(ui);
     });

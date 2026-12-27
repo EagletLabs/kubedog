@@ -7,6 +7,8 @@ use super::*;
 /// What a key looks at in a row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Field {
+    Mode,
+    Text,
     Namespace,
     Name,
     Cluster,
@@ -73,6 +75,8 @@ pub(super) fn keys_for(cols: &[&str], namespaced: bool) -> Keys {
         }
     }
     k.push(("cluster".into(), Field::Cluster));
+    k.push(("match".into(), Field::Mode));
+    k.push(("text".into(), Field::Text));
     k
 }
 
@@ -108,6 +112,7 @@ fn token(word: &str, keys: &Keys) -> Option<Option<(Chip, Field)>> {
         return None;
     }
     let (key, field) = key_of(keys, k)?;
+    if *field == Field::Mode && (not || !matches!(v,""|"any"|"all")) { return None; }
     if v.is_empty() {
         return Some(None);
     }
@@ -119,6 +124,7 @@ fn token(word: &str, keys: &Keys) -> Option<Option<(Chip, Field)>> {
 pub(super) struct Query {
     pub chips: Vec<(Chip, Field)>,
     pub words: String,
+    terms: Vec<String>,
 }
 
 /// Takes the filter's text apart. Without any key in it, the words are the text as typed (as before chips).
@@ -137,6 +143,7 @@ pub(super) fn parse(text: &str, keys: &Keys) -> Query {
         }
     }
     q.words = if any { rest.join(" ") } else { text.to_string() };
+    q.terms=q.words.split_whitespace().map(str::to_lowercase).collect();
     q
 }
 
@@ -267,8 +274,14 @@ fn label_ok(val: &str, cell: &str) -> bool {
 }
 
 /// One chip against one row (`ctx` is the cluster's name as shown).
+fn contains(r:&Row,w:&str)->bool{
+    r.name.to_lowercase().contains(w) || r.ns.to_lowercase().contains(w) || r.cells.iter().any(|x|x.text.to_lowercase().contains(w))
+}
+
 fn chip_ok(c: &Chip, f: Field, r: &Row, ctx: &str) -> bool {
     match f {
+        Field::Mode => true,
+        Field::Text => contains(r, &c.val.to_lowercase()),
         Field::Namespace => text_ok(&c.val, &r.ns, true),
         Field::Name => text_ok(&c.val, &r.name, false),
         Field::Cluster => text_ok(&c.val, ctx, false),
@@ -300,23 +313,22 @@ impl Query {
         self.chips.is_empty() && self.words.is_empty()
     }
 
-    /// Whether a row passes: every key asked (one of its values, when a key is given more than once), none of the
-    /// left-out ones, and the plain words somewhere in its name, namespace or cells, as before.
+    /// Exclusions always veto a row. By default, repeated values for one field
+    /// are alternatives and different fields and independent words all apply.
     pub(super) fn matches(&self, r: &Row, ctx: &str) -> bool {
-        for (c, f) in self.chips.iter().filter(|c| c.0.not) {
-            if chip_ok(c, *f, r, ctx) {
-                return false;
-            }
+        let mode=self.chips.iter().rev().find(|(_,f)|*f==Field::Mode).map(|(c,_)|c.val.as_str());
+        let tests=self.chips.iter().filter(|(_,f)|*f!=Field::Mode);
+        if tests.clone().any(|(c,f)|c.not && chip_ok(c,*f,r,ctx)){return false}
+        let mut positive=tests.filter(|(c,_)|!c.not);
+        if mode==Some("any"){
+            return (self.terms.is_empty() && positive.clone().next().is_none())
+                || positive.any(|(c,f)|chip_ok(c,*f,r,ctx)) || self.terms.iter().any(|w|contains(r,w));
         }
-        let mut keys: Vec<&str> = self.chips.iter().filter(|c| !c.0.not).map(|c| c.0.key.as_str()).collect();
-        keys.dedup();
-        for k in keys {
-            if !self.chips.iter().filter(|c| !c.0.not && c.0.key == k).any(|(c, f)| chip_ok(c, *f, r, ctx)) {
-                return false;
-            }
-        }
-        let w = self.words.to_lowercase();
-        w.is_empty() || r.name.to_lowercase().contains(&w) || r.ns.to_lowercase().contains(&w) || r.cells.iter().any(|x| x.text.to_lowercase().contains(&w))
+        if !self.terms.iter().all(|w|contains(r,w)){return false}
+        if mode==Some("all"){return positive.all(|(c,f)|chip_ok(c,*f,r,ctx))}
+        // Most lists use just one clause per field.
+        positive.clone().all(|(c,f)|chip_ok(c,*f,r,ctx) ||
+            positive.clone().any(|(other,f)|other.key==c.key && other.val!=c.val && chip_ok(other,*f,r,ctx)))
     }
 }
 
@@ -375,6 +387,7 @@ pub(super) fn values_of<'a>(rows: impl Iterator<Item = (&'a Row, String)>, f: Fi
     let mut m: HashMap<String, usize> = HashMap::new();
     for (r, ctx) in rows {
         match f {
+            Field::Text | Field::Mode => (),
             Field::Namespace => *m.entry(r.ns.clone()).or_default() += 1,
             Field::Name => *m.entry(r.name.clone()).or_default() += 1,
             Field::Cluster => *m.entry(ctx).or_default() += 1,
@@ -416,6 +429,7 @@ pub(super) struct ChipBox {
     pub text: String,
     made: String,
     keys_of: String,
+    exclude: bool,
 }
 
 impl KubedogApp {
@@ -458,6 +472,39 @@ impl KubedogApp {
             b.text = t;
             b.keys_of = keys_id;
         }
+        let mut refocus=false;
+        if applies {
+            let caption=if ui.available_width()>u(680.0){"+ Add filter"}else{"+ Filter"};
+            ui.menu_button(caption,|ui|{
+                ui.set_width(u(260.0));
+                let mode=b.chips.iter().find(|c|c.key=="match").map(|c|c.val.clone()).unwrap_or_default();
+                ui.horizontal(|ui|{
+                    for (value,label) in [("","Auto"),("all","AND"),("any","OR")] {
+                        if ui.selectable_label(mode==value,label).clicked(){
+                            b.chips.retain(|c|c.key!="match");
+                            if !value.is_empty(){b.chips.insert(0,Chip{key:"match".into(),val:value.into(),not:false});}
+                        }
+                    }
+                });
+                ui.label(RichText::new("Auto combines fields and accepts any value within a field.").size(z(12.0)).color(TEXT_MUTED()));
+                ui.checkbox(&mut b.exclude,"Exclude the next filter");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(u(260.0)).show(ui,|ui|{
+                    for (key,field) in &keys{
+                        if *field==Field::Mode{continue}
+                        if ui.selectable_label(false,if *field==Field::Text{"Any text"}else{key}).clicked(){
+                            let prefix=if b.exclude{"-"}else{""};
+                            b.text=format!("{} {prefix}{key}:",b.text.trim()).trim_start().to_string();
+                            b.exclude=false;
+                            refocus=true;
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Clear all filters").clicked(){b.text.clear();b.chips.clear();b.exclude=false;ui.close();}
+            });
+        }
         // As many chips as there's room for in the top bar (the box, the count and the buttons on the right keep
         // theirs); the others behind a "+N", whose click puts them back in the box to be read and changed there.
         let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
@@ -489,6 +536,13 @@ impl KubedogApp {
         let empty_before = b.text.is_empty();
         let hint = if b.chips.is_empty() { "Filter, or namespace: status: label:…" } else { "More…" };
         let r = filter_styled(ui, &mut b.text, hint, width, 6, None);
+        if refocus{
+            r.request_focus();
+            if let Some(mut st)=egui::TextEdit::load_state(ui.ctx(),r.id){
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(b.text.chars().count()))));
+                st.store(ui.ctx(),r.id);
+            }
+        }
         // Backspace in an empty box takes the last chip back into it.
         if r.has_focus() && empty_before && !b.chips.is_empty() && ui.input(|i| i.key_pressed(Key::Backspace)) {
             if let Some(c) = b.chips.pop() {
@@ -733,6 +787,11 @@ mod tests {
         // Chips and words together.
         assert_eq!(names("label:app=web 2"), vec!["web-2"]);
         assert_eq!(names("cluster:shop"), vec!["web-1", "api-1", "web-2", "coredns-1"]);
+        assert_eq!(names("web running -namespace:shop"),vec!["web-2"]);
+        assert_eq!(names("match:any name:api namespace:kube-system"),vec!["api-1","coredns-1"]);
+        assert_eq!(names("match:any web status:crash -name:web-2"),vec!["web-1","api-1"]);
+        assert_eq!(names("match:all label:app=web label:tier=front"),vec!["web-1"]);
+        assert_eq!(names("match:any -text:running"),vec!["api-1"]);
         // A key still being typed changes nothing.
         assert_eq!(names("status:").len(), 4);
     }

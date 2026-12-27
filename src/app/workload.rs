@@ -186,7 +186,7 @@ impl KubedogApp {
         let mut l: Vec<Value> = match self.answer(&key) {
             Some(Ok(v)) => v.as_array().into_iter().flatten().filter(|r| r["uid"].as_str() == Some(&uid)).cloned().collect(),
             Some(Err(e)) => {
-                ui.label(RichText::new(truncate(e, 200)).color(WARNING()));
+                ui.find_label(RichText::new(truncate(e, 200)).color(WARNING()));
                 return;
             }
             None => {
@@ -197,7 +197,7 @@ impl KubedogApp {
         l.sort_by_key(|r| std::cmp::Reverse(r["rev"].as_i64().unwrap_or(0)));
         let cur = l.first().and_then(|r| r["rev"].as_i64()).unwrap_or(0);
         let now_images = l.first().map(|r| r["images"].clone()).unwrap_or_default();
-        ui.label(RichText::new(format!("{} revisions kept (spec.revisionHistoryLimit {})", l.len(), obj.and_then(|o| o["spec"]["revisionHistoryLimit"].as_i64()).unwrap_or(10))).size(z(12.5)).color(TEXT_SUBTLE()));
+        ui.find_label(RichText::new(format!("{} revisions kept (spec.revisionHistoryLimit {})", l.len(), obj.and_then(|o| o["spec"]["revisionHistoryLimit"].as_i64()).unwrap_or(10))).size(z(12.5)).color(TEXT_SUBTLE()));
         ui.add_space(6.0);
         let mut back: Option<i64> = None;
         egui::ScrollArea::vertical().id_salt("crevs").auto_shrink([false, false]).show(ui, |ui| {
@@ -205,11 +205,11 @@ impl KubedogApp {
                 let n = r["rev"].as_i64().unwrap_or(0);
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Revision {n}")).size(z(15.0)).strong().color(TEXT_DEFAULT()));
+                        ui.find_label(RichText::new(format!("Revision {n}")).size(z(15.0)).strong().color(TEXT_DEFAULT()));
                         if n == cur {
-                            ui.label(RichText::new("current").size(z(12.0)).color(SUCCESS()));
+                            ui.find_label(RichText::new("current").size(z(12.0)).color(SUCCESS()));
                         }
-                        ui.label(RichText::new(format!("{} ago", kube::age(r["at"].as_str().unwrap_or("")))).size(z(12.0)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new(format!("{} ago", kube::age(r["at"].as_str().unwrap_or("")))).size(z(12.0)).color(TEXT_SUBTLE()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if n != cur && button(ui, "Roll back to this", false, false) {
                                 back = Some(n);
@@ -218,12 +218,12 @@ impl KubedogApp {
                     });
                     for i in r["images"].as_array().into_iter().flatten() {
                         let changed = !now_images.as_array().map(|a| a.contains(i)).unwrap_or(false);
-                        ui.label(RichText::new(i.as_str().unwrap_or("")).monospace().size(z(12.0)).color(if changed { WARNING() } else { TEXT_MUTED() }));
+                        ui.find_label(RichText::new(i.as_str().unwrap_or("")).monospace().size(z(12.0)).color(if changed { WARNING() } else { TEXT_MUTED() }));
                     }
                     if let Some(c) = r["cause"].as_str() {
-                        ui.label(RichText::new(c).size(z(12.0)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new(c).size(z(12.0)).color(TEXT_SUBTLE()));
                     }
-                    ui.label(RichText::new(r["name"].as_str().unwrap_or("")).size(z(11.5)).color(TEXT_PLACEHOLDER()));
+                    ui.find_label(RichText::new(r["name"].as_str().unwrap_or("")).size(z(11.5)).color(TEXT_PLACEHOLDER()));
                 });
                 ui.add_space(4.0);
             }
@@ -252,7 +252,7 @@ impl KubedogApp {
         let current = obj.and_then(|o| o["metadata"]["annotations"]["deployment.kubernetes.io/revision"].as_str()).and_then(|r| r.parse::<i64>().ok()).unwrap_or_else(|| sets.first().map(rev).unwrap_or(0));
         let images = |rs: &Value| -> Vec<String> { rs["spec"]["template"]["spec"]["containers"].as_array().into_iter().flatten().map(|c| c["image"].as_str().unwrap_or("").to_string()).collect() };
         let cur_images = sets.iter().find(|rs| rev(rs) == current).map(images).unwrap_or_default();
-        ui.label(RichText::new(format!("{} revisions kept (spec.revisionHistoryLimit {})", sets.len(), obj.and_then(|o| o["spec"]["revisionHistoryLimit"].as_i64()).unwrap_or(10))).size(z(12.5)).color(TEXT_SUBTLE()));
+        ui.find_label(RichText::new(format!("{} revisions kept (spec.revisionHistoryLimit {})", sets.len(), obj.and_then(|o| o["spec"]["revisionHistoryLimit"].as_i64()).unwrap_or(10))).size(z(12.5)).color(TEXT_SUBTLE()));
         ui.add_space(6.0);
         let mut rollback: Option<i64> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -261,14 +261,14 @@ impl KubedogApp {
                 let is_cur = r == current;
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Revision {r}")).size(z(15.0)).strong().color(TEXT_DEFAULT()));
+                        ui.find_label(RichText::new(format!("Revision {r}")).size(z(15.0)).strong().color(TEXT_DEFAULT()));
                         if is_cur {
-                            ui.label(RichText::new("current").size(z(12.0)).color(SUCCESS()));
+                            ui.find_label(RichText::new("current").size(z(12.0)).color(SUCCESS()));
                         }
                         let ts = rs["metadata"]["creationTimestamp"].as_str().unwrap_or("");
-                        ui.label(RichText::new(format!("{} ago", kube::age(ts))).size(z(12.0)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new(format!("{} ago", kube::age(ts))).size(z(12.0)).color(TEXT_SUBTLE()));
                         let (want, ready) = (rs["spec"]["replicas"].as_i64().unwrap_or(0), rs["status"]["readyReplicas"].as_i64().unwrap_or(0));
-                        ui.label(RichText::new(format!("{ready}/{want} pods")).size(z(12.0)).color(if want > 0 { SUCCESS() } else { TEXT_PLACEHOLDER() }));
+                        ui.find_label(RichText::new(format!("{ready}/{want} pods")).size(z(12.0)).color(if want > 0 { SUCCESS() } else { TEXT_PLACEHOLDER() }));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !is_cur && button(ui, "Roll back to this", false, false) {
                                 rollback = Some(r);
@@ -278,14 +278,14 @@ impl KubedogApp {
                     for img in images(rs) {
                         let changed = !cur_images.contains(&img);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("image").size(z(12.0)).color(TEXT_PLACEHOLDER()));
-                            ui.label(RichText::new(img).monospace().size(z(12.0)).color(if changed && !is_cur { WARNING() } else { TEXT_MUTED() }));
+                            ui.find_label(RichText::new("image").size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                            ui.find_label(RichText::new(img).monospace().size(z(12.0)).color(if changed && !is_cur { WARNING() } else { TEXT_MUTED() }));
                         });
                     }
                     if let Some(c) = rs["metadata"]["annotations"]["kubernetes.io/change-cause"].as_str() {
-                        ui.label(RichText::new(c).size(z(12.0)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new(c).size(z(12.0)).color(TEXT_SUBTLE()));
                     }
-                    ui.label(RichText::new(rs["metadata"]["name"].as_str().unwrap_or("")).size(z(11.5)).color(TEXT_PLACEHOLDER()));
+                    ui.find_label(RichText::new(rs["metadata"]["name"].as_str().unwrap_or("")).size(z(11.5)).color(TEXT_PLACEHOLDER()));
                 });
                 ui.add_space(4.0);
             }

@@ -662,14 +662,14 @@ impl KubedogApp {
         let (mut stop, mut clear) = (false, false);
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Results").size(z(14.5)).strong().color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new("Results").size(z(14.5)).strong().color(TEXT_DEFAULT()));
                 let odd = done.iter().filter(|d| d.verdict().1.contains("though")).count();
                 if odd > 0 {
                     pill(ui, &format!("{odd} not as expected"), DANGER());
                 }
                 if busy > 0 {
                     ui.spinner();
-                    ui.label(RichText::new(format!("{busy} of {} to go", self.netlab.tries.total)).size(z(12.5)).color(TEXT_MUTED()));
+                    ui.find_label(RichText::new(format!("{busy} of {} to go", self.netlab.tries.total)).size(z(12.5)).color(TEXT_MUTED()));
                     stop = button(ui, "Stop", false, false);
                 } else {
                     clear = button(ui, "Clear", false, false);

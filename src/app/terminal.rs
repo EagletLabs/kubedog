@@ -8,6 +8,7 @@
 //! VT100 parser (vt100) and drawn by egui, docked at the bottom of the window.
 
 use crate::theme::*;
+use super::find::{Find,SearchUi};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Key, Margin, RichText, Sense, Stroke, Ui};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
@@ -75,7 +76,30 @@ struct Proc {
     child: Box<dyn portable_pty::Child + Send + Sync>,
 }
 
+// Read each retained row once, restoring the live viewport before returning.
+fn scrollback(parser: &mut vt100::Parser) -> String {
+    let saved = parser.screen().scrollback();
+    let (rows, cols) = parser.screen().size();
+    parser.set_scrollback(usize::MAX);
+    let mut offset = parser.screen().scrollback();
+    let mut text = String::new();
+    loop {
+        let take = if offset == 0 { rows as usize } else { offset.min(rows as usize) };
+        for row in parser.screen().rows(0, cols).take(take) {
+            text.push_str(&row);
+            text.push('\n');
+        }
+        if offset == 0 || take == 0 { break; }
+        offset -= take;
+        parser.set_scrollback(offset);
+    }
+    parser.set_scrollback(saved);
+    text
+}
+
 struct Session {
+    find: Find,
+    snapshot: String,
     title: String,
     parser: Arc<Mutex<vt100::Parser>>,
     /// None: only a picture of a screen.
@@ -312,7 +336,7 @@ impl Dock {
                 let _ = w.write_all(i.as_bytes());
             }
         }
-        self.sessions.push(Session { title, parser, proc: Some(Proc { writer, master: pair.master, child }), alive, size, scroll: 0, wheel: 0.0, mark: None, ctx: cluster, dir });
+        self.sessions.push(Session { find: Default::default(), snapshot: String::new(), title, parser, proc: Some(Proc { writer, master: pair.master, child }), alive, size, scroll: 0, wheel: 0.0, mark: None, ctx: cluster, dir });
         self.active = self.sessions.len() - 1;
         self.open = true;
         self.focused = true;
@@ -324,7 +348,7 @@ impl Dock {
         let size = self.last_size.unwrap_or((40, 120));
         let mut parser = vt100::Parser::new(size.0, size.1, 1000);
         parser.process(text.replace('\n', "\r\n").as_bytes());
-        self.sessions.push(Session { title: title.into(), parser: Arc::new(Mutex::new(parser)), proc: None, alive: Arc::new(AtomicBool::new(true)), size, scroll: 0, wheel: 0.0, mark: None, ctx: cluster.into(), dir: None });
+        self.sessions.push(Session { find: Default::default(), snapshot: String::new(), title: title.into(), parser: Arc::new(Mutex::new(parser)), proc: None, alive: Arc::new(AtomicBool::new(true)), size, scroll: 0, wheel: 0.0, mark: None, ctx: cluster.into(), dir: None });
         self.active = self.sessions.len() - 1;
         self.open = true;
     }
@@ -526,6 +550,32 @@ impl Dock {
     /// The active session's screen, filling what's there.
     pub(crate) fn screen(&mut self, ui: &mut Ui, text_size: f32) {
         let Some(s) = self.sessions.get_mut(self.active) else { return };
+
+        // Find owns the keyboard while the snapshot is open. The PTY keeps running.
+        if self.focused && ui.input(|i| super::find::shortcut(i,true)) {
+            if let Ok(mut parser) = s.parser.lock() {
+                s.snapshot = scrollback(&mut parser);
+                s.find.show();
+            }
+        }
+        if s.find.open {
+            if self.focused {s.find.keys(ui.ctx());}
+            let searching = s.find.begin(ui,"Scrollback");
+            if !s.find.open {
+                s.snapshot.clear();
+                ui.ctx().request_repaint();
+                return;
+            }
+            let area = ui.available_rect_before_wrap();
+            if ui.input(|i|i.pointer.any_pressed()) {
+                self.focused = ui.rect_contains_pointer(ui.max_rect());
+            }
+            egui::ScrollArea::both().id_salt("terminal-find").auto_shrink([false,false]).show(ui,|ui|{
+                ui.find_add(egui::Label::new(RichText::new(&s.snapshot).monospace().size(z(text_size))).extend());
+            });
+            if searching {s.find.end(ui,area);}
+            return;
+        }
 
         // Screen area.
         let font = FontId::monospace(z(text_size));
@@ -825,6 +875,15 @@ fn _margin() -> Margin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_scrollback_keeps_the_viewport() {
+        let mut parser=vt100::Parser::new(3,30,50);
+        parser.process(b"first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        parser.set_scrollback(1);
+        assert_eq!(scrollback(&mut parser),"first\nsecond\nthird\nfourth\nfifth\n");
+        assert_eq!(parser.screen().scrollback(),1);
+    }
 
     #[test]
     fn dock_uses_two_fifths_of_the_window() {

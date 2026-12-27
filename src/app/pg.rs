@@ -751,7 +751,9 @@ impl KubedogApp {
         let x = r.left() + 18.0;
         let text = |pos: egui::Pos2, t: &str, size: f32, col: Color32, max: f32| {
             let g = p.layout_no_wrap(fit(ui, t, max, z(size)), FontId::proportional(z(size)), col);
-            p.galley(pos - egui::vec2(0.0, g.size().y / 2.0), g, col);
+            let top = pos - egui::vec2(0.0, g.size().y / 2.0);
+            find::mark(ui, top, &g);
+            p.galley(top, g, col);
         };
         let draw_db = r.right_top() + egui::vec2(-30.0, u(30.0));
         database_icon(p, draw_db, 11.0, tone);
@@ -1441,9 +1443,9 @@ pub(super) fn two(ui: &mut Ui, a: impl FnOnce(&mut Ui), b: impl FnOnce(&mut Ui))
 
 pub(super) fn panel(ui: &mut Ui, title: &str, hint: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(title).size(z(14.5)).strong().color(TEXT_DEFAULT()));
+        ui.find_label(RichText::new(title).size(z(14.5)).strong().color(TEXT_DEFAULT()));
         if !hint.is_empty() {
-            ui.label(RichText::new(hint).size(z(11.5)).color(TEXT_PLACEHOLDER()));
+            ui.find_label(RichText::new(hint).size(z(11.5)).color(TEXT_PLACEHOLDER()));
         }
     });
     ui.add_space(4.0);
@@ -1458,21 +1460,29 @@ pub(super) fn pill(ui: &mut Ui, text: &str, col: Color32) {
         }
     }
     Frame::new().fill(col.gamma_multiply(0.13)).stroke(Stroke::new(1.0, col.gamma_multiply(0.45))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).size(z(12.0)).color(col)).wrap_mode(egui::TextWrapMode::Extend));
+        ui.find_add(egui::Label::new(RichText::new(text).size(z(12.0)).color(col)).wrap_mode(egui::TextWrapMode::Extend));
     });
 }
 
 pub(super) fn big(ui: &mut Ui, value: &str, label: &str, col: Color32) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.label(RichText::new(value).size(z(19.0)).color(col));
-        ui.label(RichText::new(label).size(z(11.0)).color(TEXT_SUBTLE()));
+        ui.find_label(RichText::new(value).size(z(19.0)).color(col));
+        ui.find_label(RichText::new(label).size(z(11.0)).color(TEXT_SUBTLE()));
     });
 }
 
 pub(super) fn label_at(ui: &Ui, p: &egui::Painter, pos: egui::Pos2, text: &str, size: f32, col: Color32, max: f32) {
-    let g = p.layout_no_wrap(fit(ui, text, max, z(size)), FontId::proportional(z(size)), col);
-    p.galley(pos - egui::vec2(0.0, g.size().y / 2.0), g, col);
+    let mut visible = fit(ui, text, max, z(size));
+    if visible != text && find::active() && !find::matches(&visible) {
+        if let Some(offset) = find::first_match(text) {
+            visible = fit(ui, &text[offset..], max, z(size));
+        }
+    }
+    let g = p.layout_no_wrap(visible, FontId::proportional(z(size)), col);
+    let top=pos-egui::vec2(0.0,g.size().y/2.0);
+    find::mark(ui,top,&g);
+    p.galley(top, g, col);
 }
 
 fn address(ui: &mut Ui, what: &str, note: &str, addr: &str) {

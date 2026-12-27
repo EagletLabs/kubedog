@@ -126,7 +126,14 @@ pub(super) fn table(ui: &mut Ui, title: &str, hint: &str, heads: &[(&str, f32)],
             let (x, w) = col(h, i);
             label_at(ui, ui.painter(), egui::pos2(x, h.center().y), t.0, 11.5, TEXT_SUBTLE(), w - 8.0);
         }
-        for it in items.iter().take(max) {
+        let searching = find::active();
+        let mut shown = 0;
+        for (index, it) in items.iter().enumerate() {
+            if index >= max {
+                if !searching { break; }
+                if !it.cells.iter().any(|cell| find::matches(cell)) { continue; }
+            }
+            shown += 1;
             let (r, resp) = line(ui, u(28.0), it.go.is_some());
             ui.painter().circle_filled(egui::pos2(r.left() + u(5.0), r.center().y), u(4.5), if matches!(it.tone, Tone::Muted | Tone::Normal) { TEXT_PLACEHOLDER() } else { tone_color(it.tone) });
             let mut on_link = None;
@@ -144,6 +151,7 @@ pub(super) fn table(ui: &mut Ui, title: &str, hint: &str, heads: &[(&str, f32)],
                         on_link = Some(url.clone());
                     }
                     let gw = g.size().x;
+                    find::mark(ui,cell.min,&g);
                     ui.painter().galley(cell.min, g, PRIMARY_TEXT());
                     copied |= link::copy_icon_at(ui, resp.id.with(("copy", i)), egui::pos2(x + gw + u(3.0) + link::icon_width(12.5) / 2.0, r.center().y), 12.5, url, url).clicked();
                     continue;
@@ -166,9 +174,9 @@ pub(super) fn table(ui: &mut Ui, title: &str, hint: &str, heads: &[(&str, f32)],
                 go = it.go.clone();
             }
         }
-        if items.len() > max {
+        if items.len() > shown {
             let (r, _) = line(ui, u(24.0), false);
-            at(ui, r, 0.0, 1.0, &format!("and {} more: filter to see them", items.len() - max), 12.0, TEXT_PLACEHOLDER());
+            at(ui, r, 0.0, 1.0, &format!("and {} more: filter to see them", items.len() - shown), 12.0, TEXT_PLACEHOLDER());
         }
     });
     ui.add_space(12.0);

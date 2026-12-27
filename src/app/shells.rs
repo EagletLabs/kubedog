@@ -926,7 +926,8 @@ impl KubedogApp {
         };
         let mut type_it: Option<&'static str> = None;
         let w = ui.available_width();
-        filter_box(ui, &mut self.shells.find, "Find a command", w);
+        let find_field = filter_box(ui, &mut self.shells.find, "Find a command", w);
+        if self.focus_search {find_field.request_focus();self.focus_search=false;}
         ui.label(RichText::new("A click types it; you press Enter.").size(z(11.5)).color(TEXT_PLACEHOLDER()));
         ui.add_space(4.0);
         let q = self.shells.find.to_lowercase();

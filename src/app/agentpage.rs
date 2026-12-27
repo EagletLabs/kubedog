@@ -494,7 +494,7 @@ impl KubedogApp {
         match self.ai_route(&shown, ai::Work::Chat) {
             Ok(t) => {
                 if t.id != "command" && self.prefs.ai.cluster_model(&shown) {
-                    ui.add(egui::Label::new(RichText::new(&t.model).size(z(13.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text("This cluster's own model: chosen in Settings > AI, under Per cluster.");
+                    ui.find_add(egui::Label::new(RichText::new(&t.model).size(z(13.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text("This cluster's own model: chosen in Settings > AI, under Per cluster.");
                 } else if t.id != "command" {
                     let was = self.prefs.ai.model_for(t.id, ai::Work::Chat);
                     let mut m = was.clone();
@@ -508,10 +508,10 @@ impl KubedogApp {
                         self.save();
                     }
                 }
-                ui.label(RichText::new(ai::label(t.id)).size(z(13.0)).color(TEXT_MUTED())).on_hover_text("Answers the questions asked here. Which AI is used is chosen in Settings > AI.");
+                ui.find_label(RichText::new(ai::label(t.id)).size(z(13.0)).color(TEXT_MUTED())).on_hover_text("Answers the questions asked here. Which AI is used is chosen in Settings > AI.");
             }
             Err(e) => {
-                ui.add(egui::Label::new(RichText::new(&e).size(z(12.5)).color(TEXT_SUBTLE())).truncate()).on_hover_text(e);
+                ui.find_add(egui::Label::new(RichText::new(&e).size(z(12.5)).color(TEXT_SUBTLE())).truncate()).on_hover_text(e);
             }
         }
     }
@@ -557,7 +557,7 @@ impl KubedogApp {
         ui.horizontal_wrapped(|ui| {
             let (d, _) = ui.allocate_exact_size(egui::vec2(u(8.0), u(8.0)), Sense::hover());
             ui.painter().circle_filled(d.center(), u(3.5), context_color(c));
-            ui.label(RichText::new(ctx_label(c)).size(z(13.5)).color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new(ctx_label(c)).size(z(13.5)).color(TEXT_DEFAULT()));
             ui.add_space(8.0);
             for (t, v) in [("Off", None), ("Watch", Some("watch")), ("Watch, and let AI investigate", Some("ai"))] {
                 if v == Some("ai") && !self.prefs.ai.on {
@@ -570,7 +570,7 @@ impl KubedogApp {
         });
         // The short name for reports: typed here, kept only once it's right. Never filled in from the context.
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Name for reports").size(z(12.5)).color(TEXT_SUBTLE()));
+            ui.find_label(RichText::new("Name for reports").size(z(12.5)).color(TEXT_SUBTLE()));
             let kept = self.prefs.report_names.get(c).cloned().unwrap_or_default();
             let mut t = self.agent.typing.get(c).cloned().unwrap_or_else(|| kept.clone());
             let r = ui.add(egui::TextEdit::singleline(&mut t).hint_text("like shop-prod").font(FontId::proportional(z(13.0))).desired_width(u(160.0)));
@@ -599,11 +599,11 @@ impl KubedogApp {
             // A name kept from before (prefs.json, a settings file) is checked the same way as one typed.
             let unusable = report::name_ok(&kept, c).err();
             if let Some(e) = self.agent.bad.get(c).or(unusable.as_ref()) {
-                ui.label(RichText::new(e).size(z(12.5)).color(WARNING()));
+                ui.find_label(RichText::new(e).size(z(12.5)).color(WARNING()));
             } else if kept.is_empty() {
-                ui.label(RichText::new("give this cluster a name for reports: nothing is sent for it").size(z(12.5)).color(WARNING()));
+                ui.find_label(RichText::new("give this cluster a name for reports: nothing is sent for it").size(z(12.5)).color(WARNING()));
             } else {
-                ui.label(RichText::new("only this name goes out, never the cluster's address or account").size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                ui.find_label(RichText::new("only this name goes out, never the cluster's address or account").size(z(12.0)).color(TEXT_PLACEHOLDER()));
             }
         });
         let open = self.companion.cases.iter().filter(|x| x.sel.ctx == c && x.gone.is_none()).count();
@@ -649,7 +649,7 @@ impl KubedogApp {
         let mut click = false;
         ui.horizontal_wrapped(|ui| {
             if let Some((t, text)) = lines.last() {
-                ui.add(egui::Label::new(RichText::new(text).size(z(12.5)).color(col(t))).wrap());
+                ui.find_add(egui::Label::new(RichText::new(text).size(z(12.5)).color(col(t))).wrap());
             }
             if again {
                 click = button(ui, "Send again", false, false);

@@ -114,6 +114,9 @@ pub fn stamp_span(line: &str) -> Option<(usize, usize)> {
 
 /// Where `needle` (in small letters) is in `text`, in any case: byte ranges, in order, never overlapping.
 pub fn marks(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    if let Some(expr)=needle.strip_prefix('\0'){
+        return with_pattern(expr,|r|r.map(|re|re.find_iter(text).filter(|m|!m.is_empty()).map(|m|(m.start(),m.end())).collect()).unwrap_or_default());
+    }
     if needle.is_empty() {
         return vec![];
     }
@@ -316,5 +319,40 @@ mod tests {
         assert_eq!(split_prefixes("plain text"), ("", "plain text"));
         assert_eq!(strip_ansi("\u{1b}[31;1mred\u{1b}[0m \u{1b}]0;title\u{7}ok\u{1b}[2K"), "red ok");
         assert_eq!(strip_ansi("cut \u{1b}["), "cut ");
+    }
+}
+
+// The internal NUL prefix distinguishes an expression from a literal log filter.
+// Compile once per worker and use the same matcher when drawing and exporting.
+fn with_pattern<T>(expr:&str, f:impl FnOnce(Option<&regex::Regex>)->T)->T{
+    thread_local! {
+        static CACHE: std::cell::RefCell<(String,Option<regex::Regex>)> = const { std::cell::RefCell::new((String::new(),None)) };
+    }
+    CACHE.with(|cache|{
+        let mut cached=cache.borrow_mut();
+        if cached.0!=expr{
+            *cached=(expr.into(),regex::RegexBuilder::new(expr).size_limit(1024*1024).build().ok());
+        }
+        f(cached.1.as_ref())
+    })
+}
+
+pub fn matches_filter(text:&str,needle:&str)->bool{
+    if let Some(expr)=needle.strip_prefix('\0'){
+        return with_pattern(expr,|r|r.is_some_and(|re|re.find_iter(text).any(|m|!m.is_empty())));
+    }
+    needle.is_empty() || text.to_lowercase().contains(needle)
+}
+
+pub fn valid_filter(needle:&str)->bool{
+    needle.strip_prefix('\0').is_none_or(|expr|with_pattern(expr,|r|r.is_some()))
+}
+
+#[test]
+fn log_highlights_agree_with_filters(){
+    let s="Üser Error error";
+    for (q,n) in [("error",2),("\0Error",1),("\0(?i)e.ror",2),("\0[",0)]{
+        assert_eq!(marks(s,q).len(),n);
+        assert_eq!(matches_filter(s,q),n>0);
     }
 }

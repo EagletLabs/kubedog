@@ -9,6 +9,8 @@ pub(super) type Key = (u8, u32);
 /// What the page keeps between frames (owned by this file).
 #[derive(Default)]
 pub(super) struct LogFind {
+    pub case: bool,
+    pub regex: bool,
     /// Asked for by a click or Enter: to the next (true) or the previous one.
     want: Option<bool>,
     /// The line gone to.
@@ -78,7 +80,7 @@ impl LogFind {
 
     /// Nothing is looked for.
     pub(super) fn none(&mut self) {
-        *self = LogFind::default();
+        *self = LogFind {case:self.case,regex:self.regex,..Default::default()};
     }
 }
 
@@ -137,7 +139,10 @@ pub(super) fn level_filters(ui: &mut Ui, hidden: &mut HashSet<Level>, counts: Op
 impl KubedogApp {
     /// The text looked for in the logs, in small letters: marked in every line that's shown.
     pub(super) fn log_mark(&self) -> String {
-        self.log_prefs.filter.to_lowercase()
+        let q=&self.log_prefs.filter;
+        if q.is_empty() || (!self.log_find.case && !self.log_find.regex) {return q.to_lowercase()}
+        let expr=if self.log_find.regex{q.clone()}else{regex::escape(q)};
+        format!("\0{}{expr}",if self.log_find.case{""}else{"(?i)"})
     }
 
     /// The text that hides the lines without it: the same, or nothing with "Highlight only".
@@ -183,7 +188,13 @@ impl KubedogApp {
         let hint = if self.log_prefs.keep_all { "Highlight in lines…" } else { hint };
         let before = self.log_prefs.filter.clone();
         let r = filter_box(ui, &mut self.log_prefs.filter, hint, width).on_hover_text("Enter goes to the next line with this text, Shift+Enter to the one before");
-        if self.log_prefs.filter != before {
+        if self.focus_search {r.request_focus();self.focus_search=false;}
+        let case=ui.selectable_label(self.log_find.case,"Aa").on_hover_text("Match case").clicked();
+        let regex=ui.selectable_label(self.log_find.regex,".*").on_hover_text("Regular expression").clicked();
+        self.log_find.case^=case;
+        self.log_find.regex^=regex;
+        if !logparse::valid_filter(&self.log_mark()){ui.colored_label(WARNING(),"Invalid pattern");}
+        if self.log_prefs.filter != before || case || regex {
             self.log_find.at = None;
         }
         let looking = !self.log_prefs.filter.is_empty();

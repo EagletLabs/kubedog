@@ -705,7 +705,7 @@ impl KubedogApp {
             card(ui, |ui| {
                 let (bad, warn) = (self.netlab.done.iter().filter(|d| d.tone() == Tone::Danger).count(), self.netlab.done.iter().filter(|d| d.tone() == Tone::Warning).count());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Results").size(z(14.5)).strong().color(TEXT_DEFAULT()));
+                    ui.find_label(RichText::new("Results").size(z(14.5)).strong().color(TEXT_DEFAULT()));
                     for (n, w, c) in [(bad, "failed", DANGER()), (warn, "to look at", WARNING()), (self.netlab.done.len() - bad - warn, "fine", SUCCESS())] {
                         if n > 0 {
                             pill(ui, &format!("{n} {w}"), c);
@@ -713,7 +713,7 @@ impl KubedogApp {
                     }
                     if busy > 0 {
                         ui.spinner();
-                        ui.label(RichText::new(format!("{busy} of {} to go", self.netlab.total)).size(z(12.5)).color(TEXT_MUTED()));
+                        ui.find_label(RichText::new(format!("{busy} of {} to go", self.netlab.total)).size(z(12.5)).color(TEXT_MUTED()));
                         stop = button(ui, "Stop", false, false);
                     } else {
                         again = button(ui, "Test these again", false, false);
@@ -762,8 +762,8 @@ impl KubedogApp {
         card(ui, |ui| {
             let n = l.len().min(nettest::MOST);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("What the cluster publishes ({})", l.len())).size(z(14.5)).strong().color(TEXT_DEFAULT()));
-                ui.label(RichText::new("routes, ingresses, HTTP routes and load balancers; click one to test it").size(z(11.5)).color(TEXT_PLACEHOLDER()));
+                ui.find_label(RichText::new(format!("What the cluster publishes ({})", l.len())).size(z(14.5)).strong().color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new("routes, ingresses, HTTP routes and load balancers; click one to test it").size(z(11.5)).color(TEXT_PLACEHOLDER()));
                 if n > 0 && busy == 0 && button(ui, &if n == 1 { "Test it".to_string() } else { format!("Test all {n}") }, false, false) {
                     start.extend(l.iter().take(n).map(|t| (*t).clone()));
                 }
@@ -821,7 +821,7 @@ fn result_page(ui: &mut Ui, d: &Done) {
                 let (w, t) = certs::verdict(c, now);
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(u(16.0) * i as f32);
-                    ui.label(RichText::new(if c.subject.is_empty() { &c.subject_full } else { &c.subject }).size(z(13.5)).color(TEXT_DEFAULT()));
+                    ui.find_label(RichText::new(if c.subject.is_empty() { &c.subject_full } else { &c.subject }).size(z(13.5)).color(TEXT_DEFAULT()));
                     pill(ui, w, tone_color(t));
                 });
                 let names: Vec<&str> = c.alt_names.iter().filter(|n| matches!(n.0, "DNS" | "IP")).map(|n| n.1.as_str()).collect();
@@ -837,7 +837,7 @@ fn result_page(ui: &mut Ui, d: &Done) {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(u(16.0) * i as f32);
-                    ui.label(RichText::new(l.join("   ·   ")).size(z(12.0)).color(TEXT_SUBTLE())).on_hover_text(c.subject_full.clone());
+                    ui.find_label(RichText::new(l.join("   ·   ")).size(z(12.0)).color(TEXT_SUBTLE())).on_hover_text(c.subject_full.clone());
                 });
                 ui.add_space(6.0);
             }
@@ -878,7 +878,7 @@ fn steps(ui: &mut Ui, d: &Done) {
         for m in s.iter().flat_map(|s| &s.more) {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(u(112.0));
-                ui.label(RichText::new(m).size(z(12.0)).color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new(m).size(z(12.0)).color(TEXT_SUBTLE()));
             });
         }
     }

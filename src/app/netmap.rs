@@ -192,6 +192,7 @@ impl KubedogApp {
             chains.retain(|ch| {
                 ch.name.to_lowercase().contains(&search)
                     || ch.ns.to_lowercase().contains(&search)
+                    || ch.pods.iter().any(|(p,_)|p.to_lowercase().contains(&search))
                     || ch.ingresses.iter().any(|(n, r)| n.to_lowercase().contains(&search) || r.to_lowercase().contains(&search))
             });
         }
@@ -298,9 +299,9 @@ impl KubedogApp {
                                         }
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                                            for (p, ok) in ch.pods.iter().take(12) {
+                                            for (p, ok) in ch.pods.iter().filter(|(p,_)|!search.is_empty() && p.to_lowercase().contains(&search)).chain(ch.pods.iter().filter(|(p,_)|search.is_empty() || !p.to_lowercase().contains(&search))).take(12) {
                                                 let r = Frame::new()
-                                                    .fill(if *ok { SUCCESS().gamma_multiply(0.18) } else { DANGER().gamma_multiply(0.18) })
+                                                    .fill(if !search.is_empty() && p.to_lowercase().contains(&search) { MARK_BG() } else if *ok { SUCCESS().gamma_multiply(0.18) } else { DANGER().gamma_multiply(0.18) })
                                                     .stroke(Stroke::new(1.0, if *ok { SUCCESS().gamma_multiply(0.6) } else { DANGER().gamma_multiply(0.6) }))
                                                     .corner_radius(CornerRadius::same(4))
                                                     .inner_margin(Margin::symmetric(6, 2))

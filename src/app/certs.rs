@@ -323,10 +323,10 @@ fn cert_lines(ui: &mut Ui, c: &CertInfo) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = z(7.0);
             ui.add_space(indent);
-            ui.label(mono(label, TEXT_SUBTLE()));
-            ui.label(mono(value, TEXT_DEFAULT()));
+            ui.find_label(mono(label, TEXT_SUBTLE()));
+            ui.find_label(mono(value, TEXT_DEFAULT()));
             if !note.is_empty() {
-                ui.label(mono(note, TEXT_SUBTLE()));
+                ui.find_label(mono(note, TEXT_SUBTLE()));
             }
         });
     };
@@ -344,8 +344,8 @@ fn cert_lines(ui: &mut Ui, c: &CertInfo) {
     let (word, tone) = verdict(c, now);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = z(7.0);
-        ui.label(mono("Validity:", TEXT_SUBTLE()));
-        ui.label(mono(word, tone_color(tone)).strong());
+        ui.find_label(mono("Validity:", TEXT_SUBTLE()));
+        ui.find_label(mono(word, tone_color(tone)).strong());
     });
     for (label, t) in [("Not Before:", c.not_before), ("Not After:", c.not_after)] {
         if let Some(t) = t {
@@ -353,7 +353,7 @@ fn cert_lines(ui: &mut Ui, c: &CertInfo) {
         }
     }
     if !c.alt_names.is_empty() {
-        ui.label(mono("Subject Alternative Names:", TEXT_SUBTLE()));
+        ui.find_label(mono("Subject Alternative Names:", TEXT_SUBTLE()));
         for (kind, name) in &c.alt_names {
             field(ui, step, &format!("{kind}:"), name, "");
         }
@@ -364,7 +364,7 @@ fn cert_lines(ui: &mut Ui, c: &CertInfo) {
 pub(super) fn cert_panel(ui: &mut Ui, pem: &str) {
     let certs = certs_from_pem(pem);
     if certs.is_empty() {
-        ui.label(RichText::new("This certificate couldn't be read; its PEM text is behind the page icon.").size(z(12.5)).color(WARNING()));
+        ui.find_label(RichText::new("This certificate couldn't be read; its PEM text is behind the page icon.").size(z(12.5)).color(WARNING()));
     }
     let n = certs.len();
     for (i, c) in certs.iter().enumerate() {
@@ -387,7 +387,7 @@ pub(super) fn key_panel(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui),
             ui.horizontal(|ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(u(26.0));
-                ui.label(RichText::new(title).monospace().size(z(12.5)).color(PRIMARY_TEXT()));
+                ui.find_label(RichText::new(title).monospace().size(z(12.5)).color(PRIMARY_TEXT()));
                 buttons(ui);
             });
         });

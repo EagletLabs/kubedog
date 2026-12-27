@@ -488,7 +488,8 @@ impl KubedogApp {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 34.0;
-                filter_box(ui, &mut self.picker_search, "Search clusters", w);
+                let find_field = filter_box(ui, &mut self.picker_search, "Search clusters", w);
+                if self.focus_search {find_field.request_focus();self.focus_search=false;}
                 if ui.add(egui::Button::new(RichText::new("⟳").size(z(15.0))).frame(false)).on_hover_text("Read the kubeconfig files again").clicked() {
                     self.load_contexts_from_files();
                 }

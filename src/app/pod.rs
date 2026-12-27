@@ -512,11 +512,11 @@ impl KubedogApp {
                     let rc = s.and_then(|s| s["restartCount"].as_i64()).unwrap_or(0);
                     if rc > 0 {
                         let end = s.and_then(|s| last_end(s, now)).map(|e| format!(", last: {}", e.0)).unwrap_or_default();
-                        ui.add(egui::Label::new(RichText::new(format!("{rc} restart{}{end}", if rc == 1 { "" } else { "s" })).size(z(12.0)).color(WARNING())).truncate());
+                        ui.find_add(egui::Label::new(RichText::new(format!("{rc} restart{}{end}", if rc == 1 { "" } else { "s" })).size(z(12.0)).color(WARNING())).truncate());
                     } else {
                         let ports: Vec<String> = c["ports"].as_array().into_iter().flatten().map(|p| p["containerPort"].to_string()).collect();
                         if !ports.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(format!("port {}", ports.join(", "))).size(z(12.0)).color(TEXT_SUBTLE())).truncate());
+                            ui.find_add(egui::Label::new(RichText::new(format!("port {}", ports.join(", "))).size(z(12.0)).color(TEXT_SUBTLE())).truncate());
                         }
                     }
                 });
@@ -544,13 +544,13 @@ impl KubedogApp {
                     let (word, tone) = state_word(s);
                     card(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).size(z(16.0)).color(TEXT_DEFAULT()));
+                            ui.find_label(RichText::new(name).size(z(16.0)).color(TEXT_DEFAULT()));
                             if sel.kind == Kind::Pods {
                                 pill(ui, &word, tone_color(tone));
                             }
                             let w = if c["restartPolicy"] == "Always" { "Sidecar: starts first and keeps running" } else { what };
                             if !w.is_empty() {
-                                ui.label(RichText::new(w).size(z(12.0)).color(TEXT_SUBTLE()));
+                                ui.find_label(RichText::new(w).size(z(12.0)).color(TEXT_SUBTLE()));
                             }
                         });
                         ui.add_space(4.0);
@@ -569,7 +569,7 @@ impl KubedogApp {
                             // A script: folded.
                             kv(ui, t, format!("{}…", truncate(x.lines().next().unwrap_or(""), 140)));
                             egui::CollapsingHeader::new(RichText::new(format!("all {} lines", x.lines().count())).size(z(12.0)).color(TEXT_SUBTLE())).id_salt(("cmd", list, name, k)).show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(truncate(&x, 20_000)).monospace().size(z(12.0)).color(TEXT_MUTED())).wrap());
+                                ui.find_add(egui::Label::new(RichText::new(truncate(&x, 20_000)).monospace().size(z(12.0)).color(TEXT_MUTED())).wrap());
                             });
                         }
                         if let Some(d) = c["workingDir"].as_str() {
@@ -591,13 +591,13 @@ impl KubedogApp {
                         let sec = security_words(&c["securityContext"], &o["spec"]["securityContext"]);
                         kv(ui, "Security", sec.0);
                         if let Some(w) = sec.1 {
-                            ui.label(RichText::new(w).size(z(12.5)).color(WARNING()));
+                            ui.find_label(RichText::new(w).size(z(12.5)).color(WARNING()));
                         }
                         let mounts = c["volumeMounts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
                         if !mounts.is_empty() {
                             egui::CollapsingHeader::new(RichText::new(format!("{} mounts", mounts.len())).size(z(12.5)).color(TEXT_SUBTLE())).id_salt(("mounts", list, name)).show(ui, |ui| {
                                 for m in mounts {
-                                    ui.label(RichText::new(format!("{}  ←  {}{}", m["mountPath"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), if m["readOnly"] == true { "  (read only)" } else { "" })).monospace().size(z(12.0)).color(TEXT_MUTED()));
+                                    ui.find_label(RichText::new(format!("{}  ←  {}{}", m["mountPath"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), if m["readOnly"] == true { "  (read only)" } else { "" })).monospace().size(z(12.0)).color(TEXT_MUTED()));
                                 }
                             });
                         }
@@ -642,7 +642,7 @@ pub(super) fn image_parts(img: &str) -> (String, String, String, String) {
 fn pod_images(ui: &mut Ui, o: &Value) {
     let cs = containers(o);
     let many = cs.len() > 1;
-    ui.label(RichText::new(if many { "Images" } else { "Image" }).size(z(12.0)).color(TEXT_SUBTLE()));
+    ui.find_label(RichText::new(if many { "Images" } else { "Image" }).size(z(12.0)).color(TEXT_SUBTLE()));
     for c in cs {
         let name = c["name"].as_str().unwrap_or("");
         let img = c["image"].as_str().unwrap_or("");
@@ -654,15 +654,15 @@ fn pod_images(ui: &mut Ui, o: &Value) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if many {
-                ui.label(RichText::new(format!("{name}   ")).size(z(13.0)).color(TEXT_MUTED()));
+                ui.find_label(RichText::new(format!("{name}   ")).size(z(13.0)).color(TEXT_MUTED()));
             }
-            let r = ui.add(egui::Label::new(RichText::new(&from).size(z(15.0)).color(TEXT_MUTED())).sense(Sense::click()))
-                | ui.add(egui::Label::new(RichText::new(&short).size(z(17.0)).strong().color(TEXT_DEFAULT())).sense(Sense::click()));
+            let r = ui.find_add(egui::Label::new(RichText::new(&from).size(z(15.0)).color(TEXT_MUTED())).sense(Sense::click()))
+                | ui.find_add(egui::Label::new(RichText::new(&short).size(z(17.0)).strong().color(TEXT_DEFAULT())).sense(Sense::click()));
             ui.add_space(u(10.0));
             if !tag.is_empty() {
                 let col = if no_tag { WARNING() } else { INFO() };
                 Frame::new().fill(col.gamma_multiply(0.13)).stroke(Stroke::new(1.0, col.gamma_multiply(0.5))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(10, 2)).show(ui, |ui| {
-                    ui.label(RichText::new(&tag).size(z(15.0)).strong().color(col));
+                    ui.find_label(RichText::new(&tag).size(z(15.0)).strong().color(col));
                 })
                 .response
                 .on_hover_text(if no_tag { "No tag is set: the runtime takes \"latest\", which can change under it" } else { "Tag" });
@@ -670,7 +670,7 @@ fn pod_images(ui: &mut Ui, o: &Value) {
             }
             if !digest.is_empty() {
                 let d = digest.split_once(':').map(|x| x.1).unwrap_or(&digest);
-                ui.label(RichText::new(d.get(..12).unwrap_or(d)).size(z(12.0)).monospace().color(TEXT_SUBTLE())).on_hover_text(format!("Digest: {digest}"));
+                ui.find_label(RichText::new(d.get(..12).unwrap_or(d)).size(z(12.0)).monospace().color(TEXT_SUBTLE())).on_hover_text(format!("Digest: {digest}"));
             }
             if r.on_hover_text(format!("{img}\nClick to copy")).clicked() {
                 ui.ctx().copy_text(img.to_string());
@@ -693,15 +693,15 @@ impl KubedogApp {
             }
             let ways = self.ways_in(sel, o);
             let n = ways.as_ref().map(|w| w.len()).unwrap_or(0);
-            ui.label(RichText::new(if n > 1 { "Reached from outside at" } else { "Reached from outside" }).size(z(12.0)).color(TEXT_SUBTLE()));
+            ui.find_label(RichText::new(if n > 1 { "Reached from outside at" } else { "Reached from outside" }).size(z(12.0)).color(TEXT_SUBTLE()));
             match ways {
                 None => {
                     let t = if self.refused(&sel.ctx, Kind::Services) { "Not known: your account may not read services." } else { "Reading services…" };
-                    ui.label(RichText::new(t).size(z(13.0)).color(TEXT_PLACEHOLDER()));
+                    ui.find_label(RichText::new(t).size(z(13.0)).color(TEXT_PLACEHOLDER()));
                 }
                 Some(w) if w.is_empty() => {
                     let t = if self.refused(&sel.ctx, Kind::Ingresses) { "No route leads here; ingresses can't be read with your account." } else { "No ingress or route leads here: only reached inside the cluster." };
-                    ui.label(RichText::new(t).size(z(13.0)).color(TEXT_MUTED()));
+                    ui.find_label(RichText::new(t).size(z(13.0)).color(TEXT_MUTED()));
                 }
                 Some(w) => {
                     for (svc, e) in w.iter().take(8) {
@@ -709,7 +709,7 @@ impl KubedogApp {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let col = if e.taken { PRIMARY_TEXT() } else { WARNING() };
                             let addr = format!("{}{}", if e.tls { "https://" } else { "http://" }, e.address());
-                            let r = ui.add(egui::Label::new(RichText::new(&addr).size(z(16.0)).color(col)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let r = ui.find_add(egui::Label::new(RichText::new(&addr).size(z(16.0)).color(col)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                             ui.add_space(u(4.0));
                             link::copy_icon(ui, 16.0, &e.url(), &e.url());
                             ui.add_space(u(12.0));
@@ -717,7 +717,7 @@ impl KubedogApp {
                             if !e.taken {
                                 via.push_str(", not taken on yet");
                             }
-                            ui.label(RichText::new(via).size(z(12.5)).color(if e.taken { TEXT_SUBTLE() } else { WARNING() }));
+                            ui.find_label(RichText::new(via).size(z(12.5)).color(if e.taken { TEXT_SUBTLE() } else { WARNING() }));
                             egui::Popup::menu(&r).show(|ui| {
                                 ui.set_max_width(u(420.0));
                                 if e.plain && ui.button("Open in the browser").clicked() {
@@ -747,7 +747,7 @@ impl KubedogApp {
                         });
                     }
                     if n > 8 {
-                        ui.label(RichText::new(format!("and {} more in Network", n - 8)).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                        ui.find_label(RichText::new(format!("and {} more in Network", n - 8)).size(z(12.0)).color(TEXT_PLACEHOLDER()));
                     }
                 }
             }
@@ -898,15 +898,15 @@ fn startup_panel(ui: &mut Ui, o: &Value, now: i64) {
     let phases = startup(o);
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("How it came up").size(z(14.5)).color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new("How it came up").size(z(14.5)).color(TEXT_DEFAULT()));
             match &phases {
                 Some(l) => {
                     let total: i64 = l.iter().map(|x| x.1).sum();
-                    ui.label(RichText::new(format!("ready {} after it was made", kube::human_duration(total))).size(z(12.0)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new(format!("ready {} after it was made", kube::human_duration(total))).size(z(12.0)).color(TEXT_SUBTLE()));
                 }
                 None => {
                     let again = o["status"]["containerStatuses"].as_array().into_iter().flatten().filter_map(|s| time_of(&s["state"]["running"]["startedAt"])).max().map(|t| format!(" The last container started {} ago.", kube::human_duration((now - t).max(0)))).unwrap_or_default();
-                    ui.label(RichText::new(format!("Can't be seen anymore, or it isn't up yet: restarts and changes overwrite it.{again}")).size(z(12.0)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new(format!("Can't be seen anymore, or it isn't up yet: restarts and changes overwrite it.{again}")).size(z(12.0)).color(TEXT_SUBTLE()));
                 }
             }
         });
@@ -930,8 +930,8 @@ fn startup_panel(ui: &mut Ui, o: &Value, now: i64) {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             for (i, (name, s)) in l.iter().enumerate() {
-                ui.label(RichText::new("●").size(z(10.0)).color(colour(i)));
-                ui.label(RichText::new(format!("{name} {}", kube::human_duration(*s))).size(z(12.0)).color(TEXT_MUTED()));
+                ui.find_label(RichText::new("●").size(z(10.0)).color(colour(i)));
+                ui.find_label(RichText::new(format!("{name} {}", kube::human_duration(*s))).size(z(12.0)).color(TEXT_MUTED()));
                 ui.add_space(8.0);
             }
         });

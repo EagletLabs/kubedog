@@ -794,9 +794,9 @@ impl KubedogApp {
         let (mut may, mut show) = (None, false);
         egui::Panel::top("ai-strip").resizable(false).frame(Frame::new().fill(BG_CARD()).inner_margin(Margin::symmetric(22, 8)).stroke(Stroke::new(1.0, BORDER_DEFAULT()))).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("✨").size(z(14.0)).color(PRIMARY_TEXT()));
+                ui.find_label(RichText::new("✨").size(z(14.0)).color(PRIMARY_TEXT()));
                 let room = (ui.available_width() - u(if look { 250.0 } else { 90.0 })).max(u(160.0));
-                ui.allocate_ui(egui::vec2(room, 0.0), |ui| ui.add(egui::Label::new(RichText::new(&text).size(z(13.5)).color(TEXT_DEFAULT())).wrap()));
+                ui.allocate_ui(egui::vec2(room, 0.0), |ui| ui.find_add(egui::Label::new(RichText::new(&text).size(z(13.5)).color(TEXT_DEFAULT())).wrap()));
                 if look {
                     if button(ui, "Read it", true, false) {
                         may = Some(true);
@@ -840,7 +840,7 @@ impl KubedogApp {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("✨").size(z(16.0)).color(PRIMARY_TEXT()));
+            ui.find_label(RichText::new("✨").size(z(16.0)).color(PRIMARY_TEXT()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(egui::Button::new(RichText::new("×").size(z(18.0)).color(TEXT_SUBTLE())).frame(false)).on_hover_text("Close; the conversation isn't kept").clicked() {
                     keep = false;
@@ -852,15 +852,15 @@ impl KubedogApp {
                     anew = true;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&c.facts.title).size(z(15.0)).strong().color(TEXT_DEFAULT())).truncate());
+                    ui.find_add(egui::Label::new(RichText::new(&c.facts.title).size(z(15.0)).strong().color(TEXT_DEFAULT())).truncate());
                 });
             });
         });
         if let Some(t) = c.to.clone() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(label(t.id)).size(z(13.0)).color(TEXT_MUTED()));
+                ui.find_label(RichText::new(label(t.id)).size(z(13.0)).color(TEXT_MUTED()));
                 if t.id != "command" && self.prefs.ai.cluster_model(&c.facts.ctxs) {
-                    ui.add(egui::Label::new(RichText::new(&t.model).size(z(13.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text("This cluster's own model: chosen in Settings > AI, under Per cluster.");
+                    ui.find_add(egui::Label::new(RichText::new(&t.model).size(z(13.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text("This cluster's own model: chosen in Settings > AI, under Per cluster.");
                 } else if t.id != "command" {
                     let work = c.work();
                     let was = self.prefs.ai.model_for(t.id, work);
@@ -893,7 +893,7 @@ impl KubedogApp {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 pg::pill(ui, place_label(place), place_color(place));
-                ui.label(RichText::new(place_words(place)).size(z(12.5)).color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new(place_words(place)).size(z(12.5)).color(TEXT_SUBTLE()));
             });
         }
         ui.add_space(4.0);
@@ -906,10 +906,10 @@ impl KubedogApp {
                 (_, true) => up(&self.page_name()),
                 _ => format!("Follow me: now {}", self.page_noun()),
             };
-            ui.add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_MUTED())).truncate());
+            ui.find_add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_MUTED())).truncate());
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Look-ups").size(z(12.5)).color(TEXT_SUBTLE()));
+            ui.find_label(RichText::new("Look-ups").size(z(12.5)).color(TEXT_SUBTLE()));
             for (id, t) in super::ai::AGENT {
                 if incident::chip_button(ui, t, self.prefs.ai.agent == id) && self.prefs.ai.agent != id && !c.busy() && c.ask_look.is_none() {
                     self.prefs.ai.agent = id.into();
@@ -1009,12 +1009,12 @@ impl KubedogApp {
                     let off = |x: &Fact| place.map(|p| !self.prefs.ai.may(x.class, p)).unwrap_or(false);
                     let back = f.list.iter().filter(|x| off(x)).count();
                     let head = format!("{}  What goes along: {}{}", if c.list { "▾" } else { "▸" }, many((f.list.len() - back) as i64, "fact"), if back > 0 { format!("; {back} kept back") } else { String::new() });
-                    if ui.add(egui::Label::new(RichText::new(head).size(z(12.5)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if ui.find_add(egui::Label::new(RichText::new(head).size(z(12.5)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         c.list = !c.list;
                     }
                     if c.list {
                         for x in &f.list {
-                            let r = ui.add(egui::Label::new(RichText::new(format!("{}{}", if off(x) { "(kept back) " } else { "" }, scrub(&x.text))).size(z(12.5)).color(if off(x) { TEXT_PLACEHOLDER() } else { TEXT_MUTED() })).wrap().sense(Sense::click()));
+                            let r = ui.find_add(egui::Label::new(RichText::new(format!("{}{}", if off(x) { "(kept back) " } else { "" }, scrub(&x.text))).size(z(12.5)).color(if off(x) { TEXT_PLACEHOLDER() } else { TEXT_MUTED() })).wrap().sense(Sense::click()));
                             if r.clicked() && x.go.is_some() {
                                 go = x.go.clone();
                             }
@@ -1245,7 +1245,7 @@ pub(super) fn answer(ui: &mut Ui, t: &str, f: &Facts, open_list: &mut bool) -> O
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
             if dot {
-                ui.label(RichText::new("  •").size(z(13.5)).color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new("  •").size(z(13.5)).color(TEXT_SUBTLE()));
             }
             for b in bits(line) {
                 match b {
@@ -1254,14 +1254,14 @@ pub(super) fn answer(ui: &mut Ui, t: &str, f: &Facts, open_list: &mut bool) -> O
                         if head {
                             r = r.strong();
                         }
-                        ui.add(egui::Label::new(r).wrap());
+                        ui.find_add(egui::Label::new(r).wrap());
                     }
                     Bit::Code(t) => {
-                        ui.label(RichText::new(t).font(FontId::monospace(z(12.5))).color(TEXT_DEFAULT()).background_color(BG_MUTED()));
+                        ui.find_label(RichText::new(t).font(FontId::monospace(z(12.5))).color(TEXT_DEFAULT()).background_color(BG_MUTED()));
                     }
                     Bit::Fact(n) => match n.checked_sub(1).and_then(|i| f.list.get(i)) {
                         Some(x) => {
-                            let r = ui.add(egui::Label::new(RichText::new(format!("F{n}")).size(z(11.5)).color(PRIMARY_TEXT()).background_color(BG_MUTED())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&x.text);
+                            let r = ui.find_add(egui::Label::new(RichText::new(format!("F{n}")).size(z(11.5)).color(PRIMARY_TEXT()).background_color(BG_MUTED())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&x.text);
                             if r.clicked() {
                                 match &x.go {
                                     Some(g) => go = Some(g.clone()),
@@ -1270,7 +1270,7 @@ pub(super) fn answer(ui: &mut Ui, t: &str, f: &Facts, open_list: &mut bool) -> O
                             }
                         }
                         None => {
-                            ui.label(RichText::new(format!("F{n}?")).size(z(11.5)).color(WARNING())).on_hover_text("There's no such fact");
+                            ui.find_label(RichText::new(format!("F{n}?")).size(z(11.5)).color(WARNING())).on_hover_text("There's no such fact");
                         }
                     },
                 }
@@ -1295,13 +1295,13 @@ fn steps(ui: &mut Ui, l: &mut [Step], at: usize) {
 }
 
 fn mono(ui: &mut Ui, t: &str) {
-    ui.add(egui::Label::new(RichText::new(t).font(FontId::monospace(z(11.5))).color(TEXT_MUTED())).wrap());
+    ui.find_add(egui::Label::new(RichText::new(t).font(FontId::monospace(z(11.5))).color(TEXT_MUTED())).wrap());
 }
 
 /// A line that folds what's under it.
 pub(super) fn fold(ui: &mut Ui, head: &str, open: &mut bool) {
     let t = format!("{}  {head}", if *open { "▾" } else { "▸" });
-    if ui.add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_SUBTLE())).wrap().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if ui.find_add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_SUBTLE())).wrap().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         *open = !*open;
     }
 }
@@ -1315,7 +1315,7 @@ fn facts_list(ui: &mut Ui, f: &Facts, open: &mut bool, go: &mut Option<Go>) {
     fold(ui, &format!("Facts ({})", f.list.len()), open);
     if *open {
         for (i, x) in f.list.iter().enumerate() {
-            let r = ui.add(egui::Label::new(RichText::new(format!("F{}  {}", i + 1, truncate(&x.text, 260))).size(z(12.5)).color(if x.go.is_some() { PRIMARY_TEXT() } else { TEXT_MUTED() })).wrap().sense(Sense::click()));
+            let r = ui.find_add(egui::Label::new(RichText::new(format!("F{}  {}", i + 1, truncate(&x.text, 260))).size(z(12.5)).color(if x.go.is_some() { PRIMARY_TEXT() } else { TEXT_MUTED() })).wrap().sense(Sense::click()));
             if r.clicked() && x.go.is_some() {
                 *go = x.go.clone();
             }
@@ -1409,7 +1409,7 @@ fn p_names(app: &KubedogApp, to: &Use) -> bool {
 pub(super) fn block(ui: &mut Ui, t: &str) {
     Frame::new().fill(BG_MUTED()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(t.trim_end()).font(FontId::monospace(z(12.5))).color(TEXT_DEFAULT())).wrap().selectable(true));
+        ui.find_add(egui::Label::new(RichText::new(t.trim_end()).font(FontId::monospace(z(12.5))).color(TEXT_DEFAULT())).wrap().selectable(true));
         if ui.add(egui::Button::new(RichText::new("Copy").size(z(12.0)).color(TEXT_SUBTLE())).frame(false)).clicked() {
             ui.ctx().copy_text(t.trim_end().to_string());
         }

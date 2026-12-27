@@ -273,6 +273,7 @@ fn unpacked(t: &str) -> Option<(Vec<u8>, bool)> {
 }
 
 impl Files {
+    pub(super) fn find_path(&self)->&str{self.view.as_ref().map_or("",|v| &v.path)}
     /// Still waiting for a folder or its sizes (for pictures).
     pub fn busy(&self) -> bool {
         self.container.is_none() || self.list.is_none() || matches!(self.sizes, Some(None))
@@ -529,7 +530,8 @@ impl KubedogApp {
                         measure = true;
                     }
                 }).response.on_hover_text("Adds up what's in each folder here, by running “du” in the container. It only reads, but on a big disk it can take a minute and keeps the disk busy; when Kubedog stops waiting (90 seconds), it may go on in the container for a while. Other disks mounted below aren't counted.");
-                filter_box(ui, &mut self.pod.files.filter, "Filter", u(150.0));
+                let find_field = filter_box(ui, &mut self.pod.files.filter, "Filter", u(150.0));
+                if self.focus_search {find_field.request_focus();self.focus_search=false;}
             });
         }));
         ui.add_space(6.0);
@@ -700,6 +702,12 @@ impl KubedogApp {
                                         ui.label(RichText::new(format!("The first {}; the file is longer.", bytes(FILE_CAP as f64))).size(z(12.0)).color(WARNING()));
                                     }
                                     Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
+                                        if find::active() {
+                                            egui::ScrollArea::both().id_salt(("file",&v.path)).show(ui,|ui|{
+                                                ui.find_add(egui::Label::new(RichText::new(t.lines().map(|l|clean(&l.replace('\t',"    "))).collect::<Vec<_>>().join("\n")).monospace().size(z(12.0))).extend());
+                                            });
+                                            return;
+                                        }
                                         let lines: Vec<&str> = t.lines().collect();
                                         egui::ScrollArea::both().id_salt(("file", &v.path)).auto_shrink([false, false]).show_rows(ui, z(16.0), lines.len(), |ui, range| {
                                             for l in &lines[range] {

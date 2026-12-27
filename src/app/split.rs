@@ -39,7 +39,8 @@ pub(super) struct SLine {
     pub at: Option<i64>,
     pub body: String,
     pub level: Level,
-    /// The whole line in small letters, for the filter.
+    /// Original text for case-sensitive and regular expression searches.
+    raw: String,
     low: String,
 }
 
@@ -255,12 +256,19 @@ pub(super) fn sline(raw: &str) -> SLine {
         None => (String::new(), None),
     };
     let level = logparse::level_of(rest);
-    SLine { from, stamp, at, body: rest.to_string(), level, low: text.to_lowercase() }
+    SLine { from, stamp, at, body: rest.to_string(), level, low: text.to_lowercase(), raw: text }
 }
 
-/// Whether a line passes the filter (in small letters) and the levels.
+impl SLine {
+    fn matches(&self, filter: &str) -> bool {
+        if filter.starts_with('\0') { logparse::matches_filter(&self.raw, filter) }
+        else { self.low.contains(filter) }
+    }
+}
+
+/// Whether a line passes the filter and the levels.
 pub(super) fn passes(l: &SLine, hidden: &HashSet<Level>, filter: &str) -> bool {
-    !hidden.contains(&l.level) && (filter.is_empty() || l.low.contains(filter))
+    !hidden.contains(&l.level) && (filter.is_empty() || l.matches(filter))
 }
 
 /// The time of every line, a line without one taking the time of the line before it.
@@ -868,7 +876,7 @@ impl KubedogApp {
             s.merge_fresh();
             let hits: Vec<(usize, logfind::Key)> = s.merge.1.iter().copied().filter(|(pi, li)| {
                 let l = &s.logs[*pi as usize].lines[*li as usize];
-                passes(l, &hidden, &hide) && l.low.contains(&mark)
+                passes(l, &hidden, &hide) && l.matches(&mark)
             }).enumerate().collect();
             if let (Some(_), Some((pi, li))) = (find.turn(&hits, s.stamp()), find.at) {
                 let p = &mut s.logs[pi as usize];
@@ -1238,7 +1246,7 @@ impl KubedogApp {
         let hits: Vec<(usize, logfind::Key)> = if mark.is_empty() {
             vec![]
         } else {
-            order.iter().enumerate().filter(|(_, (pi, li))| s.logs[*pi as usize].lines[*li as usize].low.contains(&mark)).map(|(row, k)| (row, *k)).collect()
+            order.iter().enumerate().filter(|(_, (pi, li))| s.logs[*pi as usize].lines[*li as usize].matches(&mark)).map(|(row, k)| (row, *k)).collect()
         };
         let to = find.turn(&hits, s.stamp());
         // A marked line asked for: its row.

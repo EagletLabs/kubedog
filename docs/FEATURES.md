@@ -138,6 +138,20 @@ The short version is in the [README](../README.md). This is the whole list.
     workloads without any policy, workloads whose egress is limited without port 53 for DNS, policies that select no
     pod right now and rules for a label no pod has, with the nearest label that pods do have. Rules about other
     namespaces and address ranges are listed in words below the grid.
+  - **Find in the current pane** with Cmd+F on Mac or Ctrl+F on Windows and Linux. Lists and logs focus
+    their existing filter. In logs, choose Highlight only to keep the surrounding lines. Cmd+K or Ctrl+K
+    still searches pages and objects across Kubedog.
+  - In the Find bar, use **Aa** for exact case and `.*` for a regular expression. Enter or F3 moves to
+    the next match, Shift with either goes back, and Escape closes Find. Marks on the right show where
+    matches are. Search covers displayed details, YAML (including edits), ConfigMaps and open text files.
+    Secret keys are searchable. Reveal a protected value before searching it. Leaving the Secret clears Find.
+  - In Settings, section buttons suggest where to look. In AI chat, focus the conversation to search it locally.
+    In a terminal, Cmd+F on Mac or Ctrl+Shift+F on Windows and Linux searches a snapshot of scrollback.
+    Escape returns to the live shell. Ctrl+F stays available to the shell on Windows and Linux.
+  - **+ Add filter** offers fields, Any text, exclusions and Clear all filters. Auto accepts any of the values
+    for one field and combines different fields. AND (`match:all`) requires every positive condition, while
+    OR (`match:any`) accepts any one. Exclusions always apply. Separate plain words can match different
+    columns. Use `text:web` to make a removable text chip or `-text:web` to exclude matching rows.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
     with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
     stay on this computer and aren't in the settings file.
@@ -147,8 +161,7 @@ The short version is in the [README](../README.md). This is the whole list.
     `age:<1h`, `last-restart:<10m`, `pod-ip:10.0`, `ready:0/1`; on Events `kind:Pod`). A namespace and a node are
     named in whole, the others are found anywhere in the column; `*` stands for any letters (`ns:shop*`);
     `>`, `<`, `>=`, `<=` and `=` compare numbers and times (`s`, `m`, `h`, `d`, `w`); a `-` in front leaves those
-    rows out (`-namespace:kube-system`). The same key twice means either, different keys mean both. Plain words
-    filter as before, and words such as `nginx:1.25` or `10.0.0.1:80` stay plain words (only a known key makes a chip).
+    rows out (`-namespace:kube-system`). In Auto, the same key twice means either, different keys mean both. Words such as `nginx:1.25` or `10.0.0.1:80` stay plain words (only a known key makes a chip).
   - A word becomes a chip when a space follows it, on Enter or when you leave the box; Backspace in an empty box
     takes the last chip back into it to change it. While typing, the keys that start so are offered under the box,
     and after `key:` the values the list has (namespaces, nodes, statuses, labels, with how many rows have each;

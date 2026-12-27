@@ -572,7 +572,7 @@ impl KubedogApp {
 pub(super) fn diff_table(ui: &mut Ui, diff: &[(String, String, String)]) {
     for (what, a, b) in diff.iter().filter(|d| !d.1.is_empty() || !d.2.is_empty()).take(60) {
         // Of long texts only what's around the first difference.
-        let (a, b) = if a.len() + b.len() > 600 { around(a, b) } else { (a.clone(), b.clone()) };
+        let (a, b) = if !find::active() && a.len() + b.len() > 600 { around(a, b) } else { (a.clone(), b.clone()) };
         ui.horizontal_top(|ui| {
             let w = ui.available_width();
             left_cell(ui, [w * 0.22, z(18.0)], egui::Label::new(RichText::new(what).size(z(12.5)).color(TEXT_MUTED())).truncate());
@@ -580,7 +580,7 @@ pub(super) fn diff_table(ui: &mut Ui, diff: &[(String, String, String)]) {
                 ui.allocate_ui_with_layout(egui::vec2(w * 0.37, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(w * 0.37);
                     let none = t.is_empty();
-                    ui.add(egui::Label::new(RichText::new(if none { "(not there)" } else { t.as_str() }).monospace().size(z(12.0)).color(if none { TEXT_PLACEHOLDER() } else { col })).wrap());
+                    ui.find_add(egui::Label::new(RichText::new(if none { "(not there)" } else { t.as_str() }).monospace().size(z(12.0)).color(if none { TEXT_PLACEHOLDER() } else { col })).wrap());
                 });
             }
         });

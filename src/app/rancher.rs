@@ -250,7 +250,7 @@ impl KubedogApp {
                 pg::panel(ui,&ctx_label(&ctx),"Rancher management API");
                 if settings {
                     ui.horizontal_wrapped(|ui|{
-                        ui.label("Server URL");
+                        ui.find_label("Server URL");
                         if ui.add(egui::TextEdit::singleline(&mut state.url).hint_text("https://rancher.example.com").desired_width(u(340.0))).changed(){
                             *state=Connection{url:std::mem::take(&mut state.url),..Default::default()};
                         }
@@ -302,7 +302,7 @@ impl KubedogApp {
                                     let healthy = row.state == "active" && row.ready == "True" && row.connected == "True";
                                     if bad_only && healthy {continue}
                                     if !query.is_empty() && !cells.iter().any(|v|v.to_lowercase().contains(&query)){continue}
-                                    for cell in cells {ui.label(cell);}
+                                    for cell in cells {ui.find_label(cell);}
                                     ui.end_row();
                                 }
                             });

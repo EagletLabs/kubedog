@@ -109,6 +109,8 @@ mod side;
 mod rowmenu;
 mod favs;
 mod filters;
+mod find;
+use find::SearchUi;
 mod secrets;
 mod scope;
 mod why;
@@ -417,7 +419,7 @@ impl LogSearch {
             if hidden.contains(&x.level) {
                 continue;
             }
-            let hit = !mark.is_empty() && x.shown_as(source).to_lowercase().contains(mark);
+            let hit = !mark.is_empty() && logparse::matches_filter(x.shown_as(source),mark);
             if hit {
                 self.hits.push((self.visible.len(), (0, k as u32)));
             }
@@ -691,6 +693,9 @@ pub struct KubedogApp {
     /// The Filter box's chips and words (chips.rs).
     chip_box: chips::ChipBox,
     node_filter: String,
+    page_find: find::Find,
+    chat_find: find::Find,
+    chat_area: Option<egui::Rect>,
     focus_search: bool,
     prefs: Prefs,
     term: terminal::Dock,
@@ -907,6 +912,9 @@ impl KubedogApp {
             filter_stash: String::new(),
             chip_box: Default::default(),
             node_filter: String::new(),
+            page_find: Default::default(),
+            chat_find: Default::default(),
+            chat_area: None,
             focus_search: false,
             prefs: Prefs::default(),
             term: terminal::Dock::default(),
@@ -2449,6 +2457,7 @@ impl KubedogApp {
     }
 
     fn close_detail(&mut self) {
+        self.page_find=Default::default();
         self.stop_logs();
         self.pod.reset();
         self.selected = None;
@@ -4301,7 +4310,7 @@ fn left_cell(ui: &mut Ui, size: [f32; 2], label: egui::Label) -> egui::Response 
     ui.allocate_ui_with_layout(egui::vec2(size[0], size[1]), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(egui::vec2(size[0], size[1]));
         ui.set_max_width(size[0]);
-        ui.add(label)
+        ui.find_add(label)
     })
     .inner
 }
@@ -4313,12 +4322,12 @@ fn kv(ui: &mut Ui, k: &str, v: impl Into<String>) {
         ui.allocate_ui_with_layout(egui::vec2(z(130.0), 0.0), Layout::left_to_right(Align::Min), |ui| {
             ui.set_min_width(z(130.0));
             ui.set_max_width(z(130.0));
-            ui.add(egui::Label::new(RichText::new(k).color(TEXT_SUBTLE())));
+            ui.find_add(egui::Label::new(RichText::new(k).color(TEXT_SUBTLE())));
         });
         let v: String = v.into();
         ui.vertical(|ui| {
             ui.set_max_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(if v.is_empty() { "-".to_string() } else { v }).color(TEXT_DEFAULT())).wrap());
+            ui.find_add(egui::Label::new(RichText::new(if v.is_empty() { "-".to_string() } else { v }).color(TEXT_DEFAULT())).wrap());
         });
     });
 }
@@ -4999,6 +5008,7 @@ impl KubedogApp {
     /// only that cluster), its namespaces under it. Returns whether to close.
     fn ns_menu_by_cluster(&mut self, ui: &mut Ui) -> bool {
         let r = filter_box(ui, &mut self.ns_search, "Search namespaces", 220.0);
+        if self.focus_search {r.request_focus();self.focus_search=false;}
         if !r.has_focus() && self.ns_search.is_empty() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
             r.request_focus();
         }
@@ -5044,6 +5054,7 @@ impl KubedogApp {
     /// The top of the namespace menu: a search box and "All namespaces". Returns whether to close.
     fn ns_menu_top(&mut self, ui: &mut Ui) -> bool {
         let r = filter_box(ui, &mut self.ns_search, "Search namespaces", 220.0);
+        if self.focus_search {r.request_focus();self.focus_search=false;}
         if !r.has_focus() && self.ns_search.is_empty() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
             r.request_focus();
         }
@@ -5206,7 +5217,7 @@ impl KubedogApp {
             }
             if show_filter {
                 let (r, offering) = self.chip_filter(ui);
-                if self.focus_search {
+                if self.focus_search && self.selected.is_none() && !self.split_shown() && !matches!(self.view,View::Access|View::Shells) {
                     r.request_focus();
                     self.focus_search = false;
                 }
@@ -6213,7 +6224,7 @@ impl KubedogApp {
                 open_pick = Some(p);
             }
             ui.add_space(26.0);
-            ui.label(RichText::new("Resource Usage").size(z(17.0)).color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new("Resource Usage").size(z(17.0)).color(TEXT_DEFAULT()));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 for c in &ctxs {
@@ -6261,9 +6272,9 @@ impl KubedogApp {
                                             if ctxs.len() > 1 {
                                                 bycluster::ctx_bar(ui, c, 1.0);
                                             }
-                                            ui.label(RichText::new(fit(ui, ctx_label(c).as_ref(), u(280.0), z(16.0))).size(z(16.0)).color(TEXT_DEFAULT())).on_hover_text(c);
+                                            ui.find_label(RichText::new(fit(ui, ctx_label(c).as_ref(), u(280.0), z(16.0))).size(z(16.0)).color(TEXT_DEFAULT())).on_hover_text(c);
                                         });
-                                        ui.label(RichText::new(info.as_ref().map(|i| i.cluster.clone()).unwrap_or_default()).size(z(12.5)).color(TEXT_SUBTLE()));
+                                        ui.find_label(RichText::new(info.as_ref().map(|i| i.cluster.clone()).unwrap_or_default()).size(z(12.5)).color(TEXT_SUBTLE()));
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui.add(egui::Button::new(RichText::new(">_").monospace().size(z(12.0))).frame(true)).on_hover_text("Open a terminal with this context").clicked() {
@@ -6276,25 +6287,25 @@ impl KubedogApp {
                             ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, BORDER_SUBTLE()));
                             Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                                 if self.refused(c, Kind::Nodes) {
-                                    ui.label(RichText::new("Your pods: used / asked for").size(z(12.5)).color(TEXT_SUBTLE()));
+                                    ui.find_label(RichText::new("Your pods: used / asked for").size(z(12.5)).color(TEXT_SUBTLE()));
                                     let (cu, mu) = m.map(|m| m.pods.values().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1))).unwrap_or_default();
                                     ratio_row(ui, "CPU", cu / req[0].max(1.0), format!("{:.1} / {:.1}", cu / 1000.0, req[0] / 1000.0), CPU_BAR(), true);
                                     ratio_row(ui, "Memory", mu / req[1].max(1.0), format!("{} / {}", gib(mu), gib(req[1])), MEM_BAR(), true);
                                     ui.add_space(6.0);
-                                    ui.add(egui::Label::new(RichText::new(format!("{:.0} pods. Your account can't read nodes, so the cluster's own size isn't known.", req[2])).size(z(12.0)).color(TEXT_PLACEHOLDER())).wrap());
+                                    ui.find_add(egui::Label::new(RichText::new(format!("{:.0} pods. Your account can't read nodes, so the cluster's own size isn't known.", req[2])).size(z(12.0)).color(TEXT_PLACEHOLDER())).wrap());
                                 } else {
-                                ui.label(RichText::new("Usage / Capacity").size(z(12.5)).color(TEXT_SUBTLE()));
+                                ui.find_label(RichText::new("Usage / Capacity").size(z(12.5)).color(TEXT_SUBTLE()));
                                 match used {
                                     Some((cu, mu)) if cap[0] > 0.0 && (cu > 0.0 || mu > 0.0) => {
                                         ratio_row(ui, "CPU", cu / cap[0], format!("{:.1} / {:.0}", cu / 1000.0, cap[0] / 1000.0), CPU_BAR(), true);
                                         ratio_row(ui, "Memory", mu / cap[1].max(1.0), format!("{} / {}", gib(mu), gib(cap[1])), MEM_BAR(), true);
                                     }
                                     _ => {
-                                        ui.label(RichText::new(m.and_then(|m| m.error.clone()).map(|_| "Metrics aren't available on this cluster").unwrap_or("Reading metrics…")).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                                        ui.find_label(RichText::new(m.and_then(|m| m.error.clone()).map(|_| "Metrics aren't available on this cluster").unwrap_or("Reading metrics…")).size(z(12.0)).color(TEXT_PLACEHOLDER()));
                                     }
                                 }
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("Requests / Allocatable").size(z(12.5)).color(TEXT_SUBTLE()));
+                                ui.find_label(RichText::new("Requests / Allocatable").size(z(12.5)).color(TEXT_SUBTLE()));
                                 ratio_row(ui, "Pods", req[2] / alloc[2].max(1.0), format!("{:.0} / {:.0}", req[2], alloc[2]), TEXT_DEFAULT(), false);
                                 ratio_row(ui, "CPU", req[0] / alloc[0].max(1.0), format!("{:.1} / {:.1}", req[0] / 1000.0, alloc[0] / 1000.0), TEXT_DEFAULT(), false);
                                 ratio_row(ui, "Memory", req[1] / alloc[1].max(1.0), format!("{} / {}", gib(req[1]), gib(alloc[1])), TEXT_DEFAULT(), false);
@@ -6305,7 +6316,7 @@ impl KubedogApp {
             });
             ui.add_space(26.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("High Resource Usage").size(z(17.0)).color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new("High Resource Usage").size(z(17.0)).color(TEXT_DEFAULT()));
                 egui::ComboBox::from_id_salt("hi-usage").selected_text(format!("{threshold}%")).width(60.0).show_ui(ui, |ui| {
                     for t in [50u32, 70, 80, 90, 95] {
                         ui.selectable_value(&mut new_threshold, t, format!("{t}%"));
@@ -6338,15 +6349,15 @@ impl KubedogApp {
                 }
             }
             if from_grafana {
-                ui.label(RichText::new("from Grafana").size(z(11.5)).color(TEXT_PLACEHOLDER()));
+                ui.find_label(RichText::new("from Grafana").size(z(11.5)).color(TEXT_PLACEHOLDER()));
             }
             if hot.is_empty() {
                 empty_box(ui, 160.0, |ui| {
                     if self.nodes_refused() && !from_grafana {
-                        ui.label(RichText::new("Your account can't read nodes, so this can't be checked.").size(z(14.5)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new("Your account can't read nodes, so this can't be checked.").size(z(14.5)).color(TEXT_SUBTLE()));
                         return;
                     }
-                    ui.label(RichText::new(format!("Every node is below {threshold}% CPU and memory.")).size(z(14.5)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new(format!("Every node is below {threshold}% CPU and memory.")).size(z(14.5)).color(TEXT_SUBTLE()));
                 });
             } else {
                 hot.sort_by(|a, b| b.2.max(b.3).partial_cmp(&a.2.max(a.3)).unwrap_or(std::cmp::Ordering::Equal));
@@ -6517,7 +6528,7 @@ impl KubedogApp {
             show_events |= all_events;
             ui.add_space(26.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Abnormal Resource Usage").size(z(17.0)).color(TEXT_DEFAULT()));
+                ui.find_label(RichText::new("Abnormal Resource Usage").size(z(17.0)).color(TEXT_DEFAULT()));
                 egui::ComboBox::from_id_salt("abn-usage").selected_text(format!("{threshold}% of Limit")).width(130.0).show_ui(ui, |ui| {
                     for t in [50u32, 70, 80, 90, 95] {
                         ui.selectable_value(&mut new_threshold, t, format!("{t}% of Limit"));
@@ -6538,7 +6549,7 @@ impl KubedogApp {
             hot.sort_by(|a, b| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal));
             if hot.is_empty() {
                 empty_box(ui, 160.0, |ui| {
-                    ui.label(RichText::new(format!("Every container is below {threshold}% of its limits.")).size(z(14.5)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new(format!("Every container is below {threshold}% of its limits.")).size(z(14.5)).color(TEXT_SUBTLE()));
                 });
             } else {
                 card(ui, |ui| {
@@ -6582,8 +6593,8 @@ impl KubedogApp {
         if self.port_forwards.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No port forwards yet").color(TEXT_SUBTLE()));
-                ui.label(RichText::new("Open a pod or service and choose “Port forward”.").color(TEXT_PLACEHOLDER()).size(z(12.0)));
+                ui.find_label(RichText::new("No port forwards yet").color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new("Open a pod or service and choose “Port forward”.").color(TEXT_PLACEHOLDER()).size(z(12.0)));
             });
             return;
         }
@@ -6600,13 +6611,13 @@ impl KubedogApp {
                             "Stopped" => TEXT_SUBTLE(),
                             _ => DANGER(),
                         };
-                        ui.label(RichText::new("●").color(col));
+                        ui.find_label(RichText::new("●").color(col));
                         // A forward that runs opens in the browser, as its button does; the icon copies the address either way.
                         let url = format!("http://localhost:{}", pf.local);
                         link::address(ui, &format!("localhost:{}", pf.local), &url, pf.child.is_some() || pf.status == "Active", link::Style::new(13.5).plain(TEXT_DEFAULT()));
-                        ui.label(RichText::new("→").color(TEXT_SUBTLE()));
-                        ui.label(RichText::new(format!("{}:{}", pf.target, pf.remote)).color(TEXT_MUTED()));
-                        ui.label(RichText::new(format!("{} · {}", pf.ns, ctx_label(&pf.ctx))).color(TEXT_PLACEHOLDER()).size(z(12.0)));
+                        ui.find_label(RichText::new("→").color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new(format!("{}:{}", pf.target, pf.remote)).color(TEXT_MUTED()));
+                        ui.find_label(RichText::new(format!("{} · {}", pf.ns, ctx_label(&pf.ctx))).color(TEXT_PLACEHOLDER()).size(z(12.0)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if pf.child.is_some() {
                                 if button(ui, "Stop", false, false) {
@@ -6623,11 +6634,11 @@ impl KubedogApp {
                                     restart = Some(pf.id);
                                 }
                             }
-                            ui.label(RichText::new(&pf.status).color(col));
+                            ui.find_label(RichText::new(&pf.status).color(col));
                         });
                     });
                     if let Some(last) = pf.output.last() {
-                        ui.label(RichText::new(truncate(last, 200)).monospace().color(TEXT_SUBTLE()).size(z(11.5)));
+                        ui.find_label(RichText::new(truncate(last, 200)).monospace().color(TEXT_SUBTLE()).size(z(11.5)));
                     }
                 });
                 ui.add_space(6.0);
@@ -7102,7 +7113,7 @@ impl KubedogApp {
                 ui.add_space(8.0);
                 let editing = self.data_edit.as_ref().map(|e| e.0 == obj_key).unwrap_or(false);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Data ({})", data.len())).color(TEXT_SUBTLE()).strong());
+                    ui.find_label(RichText::new(format!("Data ({})", data.len())).color(TEXT_SUBTLE()).strong());
                     if !editing {
                         if ui.small_button("Edit").on_hover_text("Edit the keys and values here").clicked() {
                             if !self.unlocked.contains(&sel.ctx) && !self.demo {
@@ -7133,14 +7144,16 @@ impl KubedogApp {
                         let mut remove: Option<usize> = None;
                         ui.horizontal(|ui| {
                             left_cell(ui, [230.0, 16.0], egui::Label::new(RichText::new("Key").size(z(12.0)).color(TEXT_SUBTLE())));
-                            ui.label(RichText::new("Value").size(z(12.0)).color(TEXT_SUBTLE()));
+                            ui.find_label(RichText::new("Value").size(z(12.0)).color(TEXT_SUBTLE()));
                         });
                         for (i, (k, v)) in rows.iter_mut().enumerate() {
                             ui.horizontal_top(|ui| {
-                                ui.add(egui::TextEdit::singleline(k).font(egui::TextStyle::Monospace).desired_width(220.0).hint_text("key"));
+                                let edit=egui::TextEdit::singleline(k).font(egui::TextStyle::Monospace).desired_width(220.0).hint_text("key").show(ui);
+                                find::mark(ui,edit.galley_pos,&edit.galley);
                                 let w = (ui.available_width() - 40.0).max(200.0);
                                 egui::ScrollArea::vertical().id_salt(format!("edit-v-{i}")).max_height(320.0).max_width(w).show(ui, |ui| {
-                                    ui.add(egui::TextEdit::multiline(v).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(w - 16.0).hint_text("value"));
+                                    let edit=egui::TextEdit::multiline(v).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(w - 16.0).hint_text("value").show(ui);
+                                    find::mark(ui,edit.galley_pos,&edit.galley);
                                 });
                                 if ui.add(egui::Button::new(RichText::new("×").size(z(15.0)).color(TEXT_SUBTLE())).frame(false)).on_hover_text("Remove this key").clicked() {
                                     remove = Some(i);
@@ -7161,10 +7174,10 @@ impl KubedogApp {
                         let dup = keys.iter().enumerate().any(|(i, k)| keys[..i].contains(k));
                         let blank = rows.iter().any(|r| r.0.trim().is_empty());
                         if dup {
-                            ui.label(RichText::new("Two keys have the same name.").color(WARNING()));
+                            ui.find_label(RichText::new("Two keys have the same name.").color(WARNING()));
                         }
                         if blank {
-                            ui.label(RichText::new("Every key needs a name.").color(WARNING()));
+                            ui.find_label(RichText::new("Every key needs a name.").color(WARNING()));
                         }
                         ui.horizontal(|ui| {
                             if ui.add_enabled(!dup && !blank, egui::Button::new(RichText::new("Save…").color(Color32::WHITE)).fill(PRIMARY())).clicked() {
@@ -7208,7 +7221,7 @@ impl KubedogApp {
                         self.data_edit = None;
                     }
                 } else if data.is_empty() {
-                    ui.label(RichText::new("No data.").color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("No data.").color(TEXT_SUBTLE()));
                 } else {
                     let mut toggle: Option<String> = None;
                     let mut copy: Option<String> = None;
@@ -7241,7 +7254,7 @@ impl KubedogApp {
                                 |ui| {
                                     // Certificates aren't secret: shown decoded, no click needed.
                                     if pem_on {
-                                        ui.add(egui::Label::new(RichText::new(truncate(&t, 20_000)).monospace().size(z(12.0)).color(TEXT_MUTED())).wrap());
+                                        ui.find_add(egui::Label::new(RichText::new(if find::active(){t.clone()}else{truncate(&t, 20_000)}).monospace().size(z(12.0)).color(TEXT_MUTED())).wrap());
                                     } else {
                                         certs::cert_panel(ui, &t);
                                     }
@@ -7269,7 +7282,7 @@ impl KubedogApp {
                                 },
                                 |ui| {
                                     if shown {
-                                        ui.add(egui::Label::new(RichText::new(truncate(&t, 20_000)).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
+                                        ui.find_add(egui::Label::new(RichText::new(if find::active(){t.clone()}else{truncate(&t, 20_000)}).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
                                     } else {
                                         body.set(certs::blurred_block(ui).on_hover_text("Click to reveal").clicked());
                                     }
@@ -7295,20 +7308,20 @@ impl KubedogApp {
                                 let is_cert = text.as_deref().map(|t| t.contains("-----BEGIN CERTIFICATE-----")).unwrap_or(false);
                                 ui.vertical(|ui| match (&text, is_cert) {
                                     (None, _) => {
-                                        ui.label(RichText::new(format!("binary data, {} bytes", b64_decode(raw).map(|b| b.len()).unwrap_or(0))).color(TEXT_SUBTLE()));
+                                        ui.find_label(RichText::new(format!("binary data, {} bytes", b64_decode(raw).map(|b| b.len()).unwrap_or(0))).color(TEXT_SUBTLE()));
                                     }
                                     (Some(t), true) => {
                                         // Certificates aren't secret: shown decoded, no click needed.
                                         certs::cert_panel(ui, t);
                                         egui::CollapsingHeader::new(RichText::new("PEM text").size(z(12.0)).color(TEXT_SUBTLE())).id_salt(format!("pem-{obj_key}-{k}")).show(ui, |ui| {
-                                            ui.add(egui::Label::new(RichText::new(truncate(t, 20_000)).monospace().size(z(11.0)).color(TEXT_MUTED())).wrap());
+                                            ui.find_add(egui::Label::new(RichText::new(truncate(t, 20_000)).monospace().size(z(11.0)).color(TEXT_MUTED())).wrap());
                                         });
                                     }
                                     (Some(t), false) if secret => {
                                         let rk = format!("{obj_key}|{k}");
                                         if self.revealed.contains(&rk) {
                                             ui.horizontal(|ui| {
-                                                ui.add(egui::Label::new(RichText::new(truncate(t, 8000)).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap().sense(Sense::click()))
+                                                ui.find_add(egui::Label::new(RichText::new(if find::active(){t.clone()}else{truncate(t, 8000)}).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap().sense(Sense::click()))
                                                     .on_hover_text("Click to hide")
                                                     .clicked()
                                                     .then(|| toggle = Some(rk.clone()));
@@ -7322,18 +7335,20 @@ impl KubedogApp {
                                     }
                                     (Some(t), false) => {
                                         let lines = t.lines().count();
-                                        if lines > 24 {
+                                        if find::active() {
+                                            ui.find_add(egui::Label::new(RichText::new(t).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
+                                        } else if lines > 24 {
                                             let head: String = t.lines().take(24).collect::<Vec<_>>().join("\n");
                                             egui::CollapsingHeader::new(RichText::new(format!("Show all {lines} lines")).size(z(12.0)).color(TEXT_SUBTLE()))
                                                 .id_salt(format!("cmv-{obj_key}-{k}"))
                                                 .show_unindented(ui, |ui| {
-                                                    ui.add(egui::Label::new(RichText::new(truncate(t, 200_000)).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
+                                                    ui.find_add(egui::Label::new(RichText::new(truncate(t, 200_000)).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
                                                 })
                                                 .body_returned
                                                 .is_none()
-                                                .then(|| ui.add(egui::Label::new(RichText::new(head).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap()));
+                                                .then(|| ui.find_add(egui::Label::new(RichText::new(head).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap()));
                                         } else {
-                                            ui.add(egui::Label::new(RichText::new(truncate(t, 8000)).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
+                                            ui.find_add(egui::Label::new(RichText::new(if find::active(){t.clone()}else{truncate(t, 8000)}).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
                                         }
                                     }
                                 });
@@ -7365,10 +7380,10 @@ impl KubedogApp {
                         let ty = c["type"].as_str().unwrap_or("");
                         let good = face::good_when_true(ty).map(|g| g == ok);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(match good { Some(true) => "✓", Some(false) => "×", None => "·" }).strong().color(match good { Some(true) => SUCCESS(), Some(false) => DANGER(), None => INFO() }));
-                            ui.label(RichText::new(ty).color(TEXT_DEFAULT()).strong());
+                            ui.find_label(RichText::new(match good { Some(true) => "✓", Some(false) => "×", None => "·" }).strong().color(match good { Some(true) => SUCCESS(), Some(false) => DANGER(), None => INFO() }));
+                            ui.find_label(RichText::new(ty).color(TEXT_DEFAULT()).strong());
                             if let Some(m) = c["message"].as_str().filter(|m| !m.is_empty()).or(c["reason"].as_str()) {
-                                ui.add(egui::Label::new(RichText::new(truncate(m, 400)).color(TEXT_SUBTLE()).size(z(12.0))).wrap());
+                                ui.find_add(egui::Label::new(RichText::new(truncate(m, 400)).color(TEXT_SUBTLE()).size(z(12.0))).wrap());
                             }
                         });
                     }
@@ -7401,7 +7416,7 @@ impl KubedogApp {
                 }
             }
             Some((false, Err(e))) => {
-                ui.label(RichText::new(e).color(WARNING()));
+                ui.find_label(RichText::new(e).color(WARNING()));
                 None
             }
             Some((false, Ok(t))) => Some(t),
@@ -7427,19 +7442,20 @@ impl KubedogApp {
                     self.toast("YAML copied".into(), false);
                 }
             }
-            ui.label(RichText::new(format!("{} lines", text.lines().count())).color(TEXT_PLACEHOLDER()).size(z(12.0)));
+            ui.find_label(RichText::new(format!("{} lines", text.lines().count())).color(TEXT_PLACEHOLDER()).size(z(12.0)));
         });
         ui.add_space(4.0);
         Frame::new().fill(BG_SUBTLE()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 if let Some((_, buf)) = self.yaml_edit.as_mut().filter(|e| e.0 == key) {
-                    ui.add(egui::TextEdit::multiline(buf).code_editor().desired_width(f32::INFINITY));
+                    let edit=egui::TextEdit::multiline(buf).code_editor().desired_width(f32::INFINITY).show(ui);
+                    find::mark(ui,edit.galley_pos,&edit.galley);
                 } else {
                     let mut job = egui::text::LayoutJob::default();
                     for line in text.lines() {
                         yaml_line(&mut job, line);
                     }
-                    ui.add(egui::Label::new(job).extend());
+                    ui.find_add(egui::Label::new(job).extend());
                 }
             });
         });
@@ -7449,19 +7465,19 @@ impl KubedogApp {
         let key = format!("events|{}", sel.key());
         match self.events.get(&key) {
             None if self.demo => {
-                ui.label(RichText::new("Scheduled · Successfully assigned to node worker-1").color(TEXT_MUTED()));
-                ui.label(RichText::new("Pulled · Container image already present on machine").color(TEXT_MUTED()));
-                ui.label(RichText::new("Started · Started container").color(TEXT_MUTED()));
+                ui.find_label(RichText::new("Scheduled · Successfully assigned to node worker-1").color(TEXT_MUTED()));
+                ui.find_label(RichText::new("Pulled · Container image already present on machine").color(TEXT_MUTED()));
+                ui.find_label(RichText::new("Started · Started container").color(TEXT_MUTED()));
             }
             None | Some((true, _)) => {
                 ui.spinner();
             }
             Some((false, Err(e))) => {
-                ui.label(RichText::new(e).color(WARNING()));
+                ui.find_label(RichText::new(e).color(WARNING()));
             }
             Some((false, Ok(items))) => {
                 if items.is_empty() {
-                    ui.label(RichText::new("No recent events for this object.").color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("No recent events for this object.").color(TEXT_SUBTLE()));
                     return;
                 }
                 let mut items = items.clone();
@@ -7473,14 +7489,14 @@ impl KubedogApp {
                         let warn = e["type"] == "Warning";
                         card(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(e["reason"].as_str().unwrap_or("")).strong().color(if warn { WARNING() } else { TEXT_DEFAULT() }));
-                                ui.label(RichText::new(format!(
+                                ui.find_label(RichText::new(e["reason"].as_str().unwrap_or("")).strong().color(if warn { WARNING() } else { TEXT_DEFAULT() }));
+                                ui.find_label(RichText::new(format!(
                                     "{} ago{}",
                                     kube::age(e["lastTimestamp"].as_str().or(e["eventTime"].as_str()).or(e["metadata"]["creationTimestamp"].as_str()).unwrap_or("")),
                                     e["count"].as_i64().filter(|c| *c > 1).map(|c| format!(" · ×{c}")).unwrap_or_default()
                                 )).color(TEXT_PLACEHOLDER()).size(z(12.0)));
                             });
-                            ui.label(RichText::new(e["message"].as_str().unwrap_or("")).color(TEXT_MUTED()));
+                            ui.find_label(RichText::new(e["message"].as_str().unwrap_or("")).color(TEXT_MUTED()));
                         });
                         ui.add_space(4.0);
                     }
@@ -8157,7 +8173,7 @@ impl KubedogApp {
         let (find, refresh, esc, zin, zout, zreset) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
-                cmd && i.key_pressed(Key::F),
+                find::shortcut(i,false),
                 cmd && i.key_pressed(Key::R),
                 i.key_pressed(Key::Escape),
                 cmd && (i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus)),
@@ -8166,7 +8182,7 @@ impl KubedogApp {
             )
         });
         if find {
-            self.focus_search = true;
+            self.start_find(ctx);
         }
         if refresh {
             self.rights_again();
@@ -8296,7 +8312,6 @@ impl KubedogApp {
                     self.rights_again();
                     self.refresh_current(true)
                 }
-                "find" => self.focus_search = true,
                 "zoomin" => ctx.set_zoom_factor(zoom_step(z, true)),
                 "zoomout" => ctx.set_zoom_factor(zoom_step(z, false)),
                 "zoomreset" => ctx.set_zoom_factor(1.0),
@@ -8648,7 +8663,7 @@ impl KubedogApp {
             // Test aid: fill a node's history with made-up readings around the current one, so the
             // chart can be looked at in a screenshot (memory only; screenshot mode only).
             if let Ok(t) = std::env::var("KUBEDOG_SHOT_FILTER") {
-                if !self.shot_filtered {
+                if self.connected && !self.shot_filtered {
                     self.shot_filtered = true;
                     self.search = t;
                 }
@@ -8932,6 +8947,7 @@ impl eframe::App for KubedogApp {
                 "undo" => Some(key(Key::Z, false)),
                 "redo" => Some(key(Key::Z, true)),
                 "selectall" => Some(key(Key::A, false)),
+                "find" => Some(key(Key::F, false)),
                 _ => None,
             };
             match ev {
@@ -8965,6 +8981,7 @@ impl eframe::App for KubedogApp {
         self.feed_tick();
         self.feed_window(&ctx);
         self.maybe_screenshot(&ctx);
+        self.find_keys(&ctx);
         self.shortcuts(&ctx);
         if !self.demo && !self.contexts_loading && self.connected {
             self.refresh_current(false);
@@ -8974,7 +8991,12 @@ impl eframe::App for KubedogApp {
         if !self.connected {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(BG_DEFAULT()))
-                .show(ui, |ui| if self.start_settings || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_START").as_deref() == Ok("settings")) { self.settings_at_start(ui) } else { self.start_page(ui) });
+                .show(ui, |ui| if self.start_settings || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_START").as_deref() == Ok("settings")) {
+                    let searching=self.find_bar(ui);
+                    let area=ui.available_rect_before_wrap();
+                    self.settings_at_start(ui);
+                    if searching {self.page_find.end(ui,area);}
+                } else { self.start_page(ui) });
             self.dialogs(&ctx);
             self.toasts_ui(&ctx);
             return;
@@ -9015,7 +9037,13 @@ impl eframe::App for KubedogApp {
                 .default_size(u(430.0))
                 .size_range(300.0..=900.0)
                 .frame(Frame::new().fill(BG_DEFAULT()).inner_margin(Margin::symmetric(16, 4)).stroke(Stroke::new(1.0, BORDER_SUBTLE())))
-                .show(ui, |ui| self.ai_panel(ui));
+                .show(ui, |ui| {
+                    self.chat_area=Some(ui.max_rect());
+                    let searching=self.chat_find.begin(ui,"Chat");
+                    let area=ui.available_rect_before_wrap();
+                    self.ai_panel(ui);
+                    if searching {self.chat_find.end(ui,area);}
+                });
         }
 
         // Built-in terminal dock along the bottom (Kubedog addition).
@@ -9058,6 +9086,8 @@ impl eframe::App for KubedogApp {
                 Frame::new().inner_margin(Margin { left: side, right: side, top: 6, bottom: 0 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.set_height(ui.available_height());
+                    let searching=self.find_bar(ui);
+                    let area=ui.available_rect_before_wrap();
                     self.relogin_cards(ui);
                     if self.selected.is_some() {
                         self.detail(ui);
@@ -9104,6 +9134,7 @@ impl eframe::App for KubedogApp {
                             View::Access => self.access_view(ui),
                         }
                     }
+                    if searching {self.page_find.end(ui,area);}
                 });
             });
 

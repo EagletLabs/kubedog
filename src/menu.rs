@@ -75,7 +75,7 @@ mod mac {
                 &item("paste", "Paste", cmd(Code::KeyV)),
                 &item("selectall", "Select All", cmd(Code::KeyA)),
                 &sep(),
-                &item("find", "Filter…", cmd(Code::KeyF)),
+                &item("find", "Find…", cmd(Code::KeyF)),
             ],
         );
         let view = Submenu::with_items(

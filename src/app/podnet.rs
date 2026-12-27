@@ -79,9 +79,9 @@ impl KubedogApp {
         let mut open = None;
         let labels = &pod["metadata"]["labels"];
         let st = &pod["status"];
-        let link = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let link = |ui: &mut Ui, text: &str| ui.find_add(egui::Label::new(RichText::new(text).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.add_space(8.0);
-        ui.label(RichText::new("Network").color(TEXT_SUBTLE()).strong());
+        ui.find_label(RichText::new("Network").color(TEXT_SUBTLE()).strong());
         card(ui, |ui| {
             let ips: Vec<String> = st["podIPs"].as_array().map(|a| a.iter().filter_map(|x| x["ip"].as_str().map(String::from)).collect()).unwrap_or_default();
             kv(ui, "Pod IP", if ips.is_empty() { st["podIP"].as_str().unwrap_or("-").to_string() } else { ips.join(", ") });
@@ -96,11 +96,11 @@ impl KubedogApp {
 
             // Services whose selector picks this pod, with the ports they send here.
             ui.add_space(8.0);
-            ui.label(RichText::new("Services").size(z(13.5)).strong().color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new("Services").size(z(13.5)).strong().color(TEXT_DEFAULT()));
             let Some(services) = self.items_in(&sel.ctx, Kind::Services, &sel.ns) else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Reading services…").color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("Reading services…").color(TEXT_SUBTLE()));
                 });
                 return;
             };
@@ -109,26 +109,26 @@ impl KubedogApp {
                 .filter(|s| s["spec"]["selector"].as_object().map(|m| !m.is_empty()).unwrap_or(false) && selector_matches(&s["spec"]["selector"], labels))
                 .collect();
             if mine.is_empty() {
-                ui.label(RichText::new("No service sends traffic to this pod (no service's selector matches its labels).").size(z(12.5)).color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new("No service sends traffic to this pod (no service's selector matches its labels).").size(z(12.5)).color(TEXT_SUBTLE()));
             }
             for s in &mine {
                 let name = s["metadata"]["name"].as_str().unwrap_or("");
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("⇄").color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("⇄").color(TEXT_SUBTLE()));
                     if link(ui, name).on_hover_text("Open this service").clicked() {
                         open = Some(Selected { ctx: sel.ctx.clone(), kind: Kind::Services, ns: sel.ns.clone(), name: name.to_string() });
                     }
                     let ty = s["spec"]["type"].as_str().unwrap_or("ClusterIP");
-                    ui.label(RichText::new(ty).size(z(12.0)).color(INFO()));
+                    ui.find_label(RichText::new(ty).size(z(12.0)).color(INFO()));
                     if let Some(ip) = s["spec"]["clusterIP"].as_str().filter(|ip| *ip != "None") {
-                        ui.label(RichText::new(ip).size(z(12.0)).color(TEXT_MUTED()));
+                        ui.find_label(RichText::new(ip).size(z(12.0)).color(TEXT_MUTED()));
                     } else {
-                        ui.label(RichText::new("headless").size(z(12.0)).color(TEXT_MUTED()));
+                        ui.find_label(RichText::new("headless").size(z(12.0)).color(TEXT_MUTED()));
                     }
                     for lb in s["status"]["loadBalancer"]["ingress"].as_array().into_iter().flatten() {
                         if let Some(a) = lb["ip"].as_str().or(lb["hostname"].as_str()) {
-                            ui.label(RichText::new(format!("external {a}")).size(z(12.0)).color(SUCCESS()));
+                            ui.find_label(RichText::new(format!("external {a}")).size(z(12.0)).color(SUCCESS()));
                         }
                     }
                 });
@@ -143,7 +143,7 @@ impl KubedogApp {
                         ui.add_space(22.0);
                         let pname = p["name"].as_str().map(|n| format!("{n}  ")).unwrap_or_default();
                         let node = p["nodePort"].as_u64().map(|n| format!("   (node port {n})")).unwrap_or_default();
-                        ui.label(RichText::new(format!("{pname}{}/{} → pod {}{node}", p["port"], p["protocol"].as_str().unwrap_or("TCP"), target_port(p, pod))).size(z(12.5)).color(TEXT_DEFAULT()));
+                        ui.find_label(RichText::new(format!("{pname}{}/{} → pod {}{node}", p["port"], p["protocol"].as_str().unwrap_or("TCP"), target_port(p, pod))).size(z(12.5)).color(TEXT_DEFAULT()));
                     });
                 }
                 // Ways in from outside.
@@ -151,7 +151,7 @@ impl KubedogApp {
                     let url = if e.plain { e.url() } else { e.address() };
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(22.0);
-                        ui.label(RichText::new("🌐").size(z(12.0)));
+                        ui.find_label(RichText::new("🌐").size(z(12.0)));
                         if e.way == podxray::Way::Ingress {
                             if link(ui, &url).on_hover_text(format!("Ingress {}: click to open it", e.name)).clicked() {
                                 open = Some(Selected { ctx: sel.ctx.clone(), kind: Kind::Ingresses, ns: sel.ns.clone(), name: e.name.clone() });
@@ -160,11 +160,11 @@ impl KubedogApp {
                             if link(ui, &url).on_hover_text(format!("Route {}: click to copy", e.name)).clicked() {
                                 ui.ctx().copy_text(url.clone());
                             }
-                            ui.label(RichText::new(format!("route {}", e.name)).size(z(12.0)).color(TEXT_SUBTLE()));
+                            ui.find_label(RichText::new(format!("route {}", e.name)).size(z(12.0)).color(TEXT_SUBTLE()));
                         }
                         link::copy_icon(ui, 13.5, &e.url(), &e.url());
                         if !e.taken {
-                            ui.label(RichText::new("not taken on yet").size(z(12.0)).color(WARNING()));
+                            ui.find_label(RichText::new("not taken on yet").size(z(12.0)).color(WARNING()));
                         }
                     });
                 }
@@ -172,29 +172,29 @@ impl KubedogApp {
 
             // Network policies that apply to this pod.
             ui.add_space(8.0);
-            ui.label(RichText::new("Network policies").size(z(13.5)).strong().color(TEXT_DEFAULT()));
+            ui.find_label(RichText::new("Network policies").size(z(13.5)).strong().color(TEXT_DEFAULT()));
             match self.items_in(&sel.ctx, Kind::NetworkPolicies, &sel.ns) {
                 None => {
-                    ui.label(RichText::new("Not read (no permission, or still loading).").size(z(12.5)).color(TEXT_SUBTLE()));
+                    ui.find_label(RichText::new("Not read (no permission, or still loading).").size(z(12.5)).color(TEXT_SUBTLE()));
                 }
                 Some(pols) => {
                     let mine: Vec<&Value> = pols.iter().filter(|p| selector_matches(&p["spec"]["podSelector"], labels)).collect();
                     if mine.is_empty() {
-                        ui.label(RichText::new("None: all traffic to and from this pod is allowed.").size(z(12.5)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new("None: all traffic to and from this pod is allowed.").size(z(12.5)).color(TEXT_SUBTLE()));
                     }
                     for p in mine {
                         let name = p["metadata"]["name"].as_str().unwrap_or("");
                         let types: Vec<&str> = p["spec"]["policyTypes"].as_array().map(|a| a.iter().filter_map(|t| t.as_str()).collect()).unwrap_or_else(|| vec!["Ingress"]);
                         let rules = |k: &str| p["spec"][k].as_array().map(|a| a.len()).unwrap_or(0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("🛡").size(z(12.0)));
+                            ui.find_label(RichText::new("🛡").size(z(12.0)));
                             if link(ui, name).clicked() {
                                 open = Some(Selected { ctx: sel.ctx.clone(), kind: Kind::NetworkPolicies, ns: sel.ns.clone(), name: name.to_string() });
                             }
                             for t in &types {
                                 let n = rules(&t.to_lowercase());
                                 let text = if n == 0 { format!("{t}: all denied") } else { format!("{t}: {n} rule{}", if n == 1 { "" } else { "s" }) };
-                                ui.label(RichText::new(text).size(z(12.0)).color(if n == 0 { WARNING() } else { TEXT_MUTED() }));
+                                ui.find_label(RichText::new(text).size(z(12.0)).color(if n == 0 { WARNING() } else { TEXT_MUTED() }));
                             }
                         });
                     }
@@ -245,15 +245,16 @@ impl KubedogApp {
         let total: usize = all.iter().map(|a| a.2.len()).sum();
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{total} variable{}", if total == 1 { "" } else { "s" })).size(z(14.0)).color(TEXT_SUBTLE()));
+            ui.find_label(RichText::new(format!("{total} variable{}", if total == 1 { "" } else { "s" })).size(z(14.0)).color(TEXT_SUBTLE()));
             if total > 6 {
-                filter_box(ui, &mut self.env_filter, "Filter by name, value or source", u(260.0));
+                let find_field = filter_box(ui, &mut self.env_filter, "Filter by name, value or source", u(260.0));
+                if self.focus_search {find_field.request_focus();self.focus_search=false;}
             }
         });
         ui.add_space(4.0);
         if total == 0 {
             card(ui, |ui| {
-                ui.label(RichText::new("No environment variables set.").size(z(12.5)).color(TEXT_SUBTLE()));
+                ui.find_label(RichText::new("No environment variables set.").size(z(12.5)).color(TEXT_SUBTLE()));
             });
             return None;
         }
@@ -291,11 +292,11 @@ impl KubedogApp {
             card(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(cname).size(z(15.0)).color(TEXT_DEFAULT()));
+                    ui.find_label(RichText::new(cname).size(z(15.0)).color(TEXT_DEFAULT()));
                     if *init {
-                        ui.label(RichText::new("runs before the start").size(z(11.5)).color(TEXT_SUBTLE()));
+                        ui.find_label(RichText::new("runs before the start").size(z(11.5)).color(TEXT_SUBTLE()));
                     }
-                    ui.label(RichText::new(format!("{}", vars.len())).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                    ui.find_label(RichText::new(format!("{}", vars.len())).size(z(12.0)).color(TEXT_PLACEHOLDER()));
                 });
                 ui.add_space(6.0);
                 // Headers; a click sorts.
@@ -333,7 +334,7 @@ impl KubedogApp {
                                 if v.over {
                                     t = t.strikethrough();
                                 }
-                                let l = ui.add(egui::Label::new(t).truncate().sense(Sense::click()));
+                                let l = ui.find_add(egui::Label::new(t).truncate().sense(Sense::click()));
                                 if l.on_hover_text(if v.over { "Overridden: another variable with this name wins. Click to copy the name" } else { "Click to copy the name" }).clicked() {
                                     act = Some(Do::Copy(v.name.clone()));
                                 }
@@ -396,7 +397,7 @@ impl KubedogApp {
         }
         match &v.value {
             Val::Text(t) if t.is_empty() => {
-                ui.label(RichText::new("(empty)").size(z(12.5)).color(TEXT_PLACEHOLDER()));
+                ui.find_label(RichText::new("(empty)").size(z(12.5)).color(TEXT_PLACEHOLDER()));
             }
             Val::Text(t) => {
                 // One line; long ones open with a click on "more".
@@ -426,10 +427,10 @@ impl KubedogApp {
                         ui.spinner();
                     }
                     Some(Some(Err(e))) => {
-                        ui.label(RichText::new(if is_refusal(e) { "your account can't read it".to_string() } else { truncate(e, 120) }).size(z(12.5)).color(WARNING()));
+                        ui.find_label(RichText::new(if is_refusal(e) { "your account can't read it".to_string() } else { truncate(e, 120) }).size(z(12.5)).color(WARNING()));
                     }
                     Some(Some(Ok(t))) => {
-                        if ui.add(egui::Label::new(RichText::new(truncate(t, 20_000)).monospace().size(z(12.5)).color(col)).wrap().sense(Sense::click())).on_hover_text("Click to copy").clicked() {
+                        if ui.find_add(egui::Label::new(RichText::new(truncate(t, 20_000)).monospace().size(z(12.5)).color(col)).wrap().sense(Sense::click())).on_hover_text("Click to copy").clicked() {
                             act = Some(Do::Copy(t.clone()));
                         }
                         if ui.link(RichText::new("hide").size(z(11.5))).clicked() {
@@ -444,16 +445,16 @@ impl KubedogApp {
                 }
             }
             Val::Later => {
-                ui.label(RichText::new("worked out when the pod starts").size(z(12.5)).color(TEXT_PLACEHOLDER()));
+                ui.find_label(RichText::new("worked out when the pod starts").size(z(12.5)).color(TEXT_PLACEHOLDER()));
             }
             Val::Reading => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("reading…").size(z(12.5)).color(TEXT_PLACEHOLDER()));
+                    ui.find_label(RichText::new("reading…").size(z(12.5)).color(TEXT_PLACEHOLDER()));
                 });
             }
             Val::Not(e) => {
-                ui.add(egui::Label::new(RichText::new(e).size(z(12.5)).color(WARNING())).truncate()).on_hover_text(e);
+                ui.find_add(egui::Label::new(RichText::new(e).size(z(12.5)).color(WARNING())).truncate()).on_hover_text(e);
             }
         }
         act
