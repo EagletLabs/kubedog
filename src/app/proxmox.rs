@@ -950,6 +950,7 @@ impl KubedogApp {
         let mut close = ui.input(|i| i.key_pressed(Key::Escape)) && self.dialog.is_none() && self.palette.is_none();
         let g = w.guests.iter().find(|g| g.id == sel.id).cloned().unwrap_or_default();
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             close |= back_button(ui).on_hover_text("All machines (Esc)").clicked();
             ui.label(RichText::new("Proxmox · Machines").size(z(12.0)).color(TEXT_SUBTLE()));
             self.ai_corner(ui, false);

@@ -374,7 +374,6 @@ impl KubedogApp {
     pub(super) fn ai_corner(&mut self, ui: &mut Ui, explain: bool) {
         let mut now = false;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            self.ai_top(ui);
             now = explain && self.ai_button(ui);
             if self.shows_find() { self.inline_find(ui); } else { drag_area(ui, ui.available_width(), 24.0); }
         });

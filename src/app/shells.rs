@@ -800,6 +800,7 @@ impl KubedogApp {
         let mut show: Option<usize> = None;
         let mut lock: Option<String> = None;
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             let (tabs, at) = self.shells.dock.tabs();
             for (i, (t, alive)) in tabs.iter().enumerate() {
                 let on = i == at;
@@ -831,9 +832,6 @@ impl KubedogApp {
                 });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if columns::top_icon(ui, false, columns::draw_gear).on_hover_text("Settings (⌘,)").clicked() {
-                    self.set_view(View::Settings);
-                }
                 if chip_button(ui, "Tools", !self.shells.hide_tools) {
                     self.shells.hide_tools = !self.shells.hide_tools;
                 }

@@ -694,6 +694,7 @@ pub struct KubedogApp {
     /// The Filter box's chips and words (chips.rs).
     chip_box: chips::ChipBox,
     node_filter: String,
+    navigation_rect: egui::Rect,
     page_find: find::Find,
     chat_find: find::Find,
     chat_area: Option<egui::Rect>,
@@ -913,6 +914,7 @@ impl KubedogApp {
             filter_stash: String::new(),
             chip_box: Default::default(),
             node_filter: String::new(),
+            navigation_rect: egui::Rect::NOTHING,
             page_find: Default::default(),
             chat_find: Default::default(),
             chat_area: None,
@@ -5104,9 +5106,62 @@ impl KubedogApp {
         close
     }
 
+    // Lay out global actions before dispatching to any page. Only the first row
+    // shares their space; the rest of the page still has the full content width.
+    fn navigation_tools(&mut self, ui: &mut Ui) {
+        let mut rect = ui.available_rect_before_wrap();
+        rect.set_height(u(32.0).max(30.0));
+        if !self.connected {
+            rect.max.x -= 22.0;
+            rect = rect.translate(egui::vec2(0.0, 6.0));
+        }
+        let mut tools = ui.new_child(egui::UiBuilder::new().id_salt("navigation-tools")
+            .max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+        let on = if self.connected { self.view == View::Settings } else { self.start_settings };
+        let shortcut = if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" };
+        if columns::top_icon(&mut tools, on, columns::draw_gear).on_hover_text(shortcut).clicked() {
+            if !self.connected {
+                self.start_settings = !on;
+            } else if on {
+                self.go_back();
+            } else {
+                self.navigate(View::Settings, None);
+            }
+        }
+        if self.connected {
+            if tools.available_width() >= u(260.0) {
+                self.ai_top(&mut tools);
+            }
+            if tools.available_width() >= u(320.0) {
+                self.update_top(&mut tools);
+            }
+            self.feed_top(&mut tools);
+            if tools.available_width() >= u(150.0) && self.view != View::Settings && self.view != View::Shells {
+                let shortcut = if cfg!(target_os = "macos") { "Refresh (⌘R)" } else { "Refresh (Ctrl+R)" };
+                if columns::top_icon(&mut tools, false, columns::draw_refresh).on_hover_text(shortcut).clicked() {
+                    self.rights_again();
+                    self.refresh_current(true);
+                }
+            }
+        }
+        self.navigation_rect = tools.min_rect();
+    }
+
+    fn reserve_navigation(&self, ui: &mut Ui) {
+        let room = ui.available_rect_before_wrap();
+        if room.top() < self.navigation_rect.bottom() {
+            let right = self.navigation_rect.left() - ui.spacing().item_spacing.x;
+            ui.set_max_width((right - room.left()).max(0.0));
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.max.x.min(right);
+            ui.set_clip_rect(clip);
+            ui.set_height(u(32.0).max(30.0));
+        }
+    }
+
     fn header(&mut self, ui: &mut Ui, namespaced: bool, count: Option<String>, show_filter: bool) {
         ui.horizontal(|ui| {
-            ui.set_height(u(32.0));
+            self.reserve_navigation(ui);
             if namespaced {
                 let mut all: Vec<String> = self
                     .active
@@ -5245,22 +5300,6 @@ impl KubedogApp {
                 ui.spinner();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Settings, at the far right (⌘, too).
-                let on = self.view == View::Settings;
-                if columns::top_icon(ui, on, columns::draw_gear).on_hover_text("Settings (⌘,)").clicked() {
-                    if on {
-                        self.go_back();
-                    } else {
-                        self.navigate(View::Settings, None);
-                    }
-                }
-                self.ai_top(ui);
-                self.update_top(ui);
-                self.feed_top(ui);
-                if columns::top_icon(ui, false, columns::draw_refresh).on_hover_text("Refresh (⌘R)").clicked() {
-                    self.rights_again();
-                    self.refresh_current(true);
-                }
                 // Columns, on list pages: drag to order, tick to show.
                 if let (View::Resource(kind), None) = (self.view, &self.selected) {
                     let popup_id = egui::Id::new("column-menu");
@@ -6821,6 +6860,7 @@ impl KubedogApp {
         self.secret_read(&sel);
         let obj = self.selected_object();
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             if back_button(ui)
                 .on_hover_text("Back to the list (Esc)")
                 .clicked()
@@ -9010,11 +9050,14 @@ impl eframe::App for KubedogApp {
         if !self.connected {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(BG_DEFAULT()))
-                .show(ui, |ui| if self.start_settings || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_START").as_deref() == Ok("settings")) {
-                    let area=ui.available_rect_before_wrap();
-                    self.settings_at_start(ui);
-                    if find::active() {self.page_find.end(ui,area);}
-                } else { self.start_page(ui) });
+                .show(ui, |ui| {
+                    self.navigation_tools(ui);
+                    if self.start_settings || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_START").as_deref() == Ok("settings")) {
+                        let area = ui.available_rect_before_wrap();
+                        self.settings_at_start(ui);
+                        if find::active() { self.page_find.end(ui, area); }
+                    } else { self.start_page(ui) }
+                });
             self.dialogs(&ctx);
             self.toasts_ui(&ctx);
             return;
@@ -9101,11 +9144,12 @@ impl eframe::App for KubedogApp {
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
                 let side = if self.view == View::Shells && self.selected.is_none() { 12 } else { 22 };
-                Frame::new().inner_margin(Margin { left: side, right: side, top: 6, bottom: 0 }).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: side, right: 22, top: 6, bottom: 0 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.set_height(ui.available_height());
                     let area=ui.available_rect_before_wrap();
                     self.relogin_cards(ui);
+                    self.navigation_tools(ui);
                     if self.selected.is_some() {
                         self.detail(ui);
                     } else if self.split_shown() {
@@ -9585,6 +9629,45 @@ mod tests {
         let odd = prefs_from_json(&serde_json::json!({"channels": [{"id": "x", "kind": "fax"}, {"id": "y", "kind": "discord"}], "report_names": {"a": " ", "b": "shop-test"}}));
         assert_eq!(odd.channels.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["y"]);
         assert_eq!(odd.report_names.len(), 1);
+    }
+
+    #[test]
+    fn settings_stays_clickable_on_narrow_pod_details() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut app = KubedogApp::new(ctx.clone(), Some("none".into()));
+        app.connected = true;
+        app.demo = true;
+        app.view = View::Resource(Kind::Pods);
+        let pod = Selected { ctx: "sample".into(), kind: Kind::Pods, ns: "shop".into(), name: "web-1".into() };
+        app.selected = Some(pod.clone());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(460.0, 500.0));
+        let pos = egui::pos2(screen.right() - 24.0, 24.0);
+        let frame = |app: &mut KubedogApp, events| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    app.navigation_tools(ui);
+                    assert!(app.navigation_rect.contains(pos));
+                    if app.selected.is_some() {
+                        app.detail(ui);
+                    } else {
+                        app.header(ui, false, None, false);
+                    }
+                });
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for settings in [true, false] {
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+                }]);
+            }
+            assert_eq!(app.view == View::Settings, settings);
+        }
+        assert_eq!(app.selected, Some(pod));
     }
 
     #[test]

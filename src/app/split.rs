@@ -602,6 +602,7 @@ impl KubedogApp {
         let n = self.split.as_ref().map(|s| s.len()).unwrap_or(0);
         let ctxs: BTreeSet<String> = self.split.as_ref().map(|s| s.pods().iter().map(|p| p.sel.ctx.clone()).collect()).unwrap_or_default();
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             let tip = if kind == SplitKind::Shells { "Back to the pods: the shells end" } else { "Back to the pods (Esc)" };
             if back_button(ui).on_hover_text(tip).clicked() {
                 self.split_close();

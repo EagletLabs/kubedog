@@ -317,6 +317,7 @@ impl KubedogApp {
     pub(super) fn super_back(&mut self, ui: &mut Ui, id: &pg::PgId, what: &str) -> bool {
         let mut close = ui.input(|i| i.key_pressed(Key::Escape)) && self.dialog.is_none() && self.palette.is_none();
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             if back_button(ui).on_hover_text("Back to the list (Esc)").clicked() {
                 close = true;
             }

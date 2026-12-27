@@ -475,7 +475,7 @@ impl KubedogApp {
         // As many chips as there's room for in the top bar (the box, the count and the buttons on the right keep
         // theirs); the others behind a "+N", whose click puts them back in the box to be read and changed there.
         let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
-        let reserved = u(if applies { 336.0 } else { 300.0 });
+        let reserved = u(if applies { 160.0 } else { 124.0 });
         let room = ui.available_width() - u(170.0) - reserved;
         let fit = fit_chips(&widths, room, u(44.0));
         let mut drop: Option<usize> = None;

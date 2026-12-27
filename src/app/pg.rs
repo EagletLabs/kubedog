@@ -807,6 +807,7 @@ impl KubedogApp {
     fn pg_page(&mut self, ui: &mut Ui, id: &PgId) {
         let mut close = ui.input(|i| i.key_pressed(Key::Escape)) && self.dialog.is_none() && self.palette.is_none();
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             if back_button(ui).on_hover_text("All Postgres clusters (Esc)").clicked() {
                 close = true;
             }

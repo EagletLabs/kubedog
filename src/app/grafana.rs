@@ -1317,6 +1317,7 @@ impl KubedogApp {
     fn grafana_node_page(&mut self, ui: &mut Ui, ctx: &str, n: &Node, pod_name: Option<&str>) {
         let mut close = ui.input(|i| i.key_pressed(Key::Escape)) && self.dialog.is_none() && self.palette.is_none();
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             close |= back_button(ui).on_hover_text("All nodes (Esc)").clicked();
             ui.label(RichText::new(known_name(n, pod_name)).size(z(20.0)).color(TEXT_DEFAULT()));
             pg::pill(ui, host(&n.instance), INFO());

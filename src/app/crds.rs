@@ -737,6 +737,7 @@ impl KubedogApp {
         let obj = self.custom_object(&s);
         let mut close = false;
         ui.horizontal(|ui| {
+            self.reserve_navigation(ui);
             if back_button(ui).on_hover_text("Back to the list (Esc)").clicked() {
                 close = true;
             }

@@ -411,7 +411,7 @@ impl KubedogApp {
     }
 
     pub(super) fn start_page(&mut self, ui: &mut Ui) {
-        let top = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 28.0));
+        let top = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(self.navigation_rect.left() - ui.max_rect().left(), 28.0));
         if ui.interact(top, egui::Id::new("start-drag"), Sense::drag()).drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -673,8 +673,8 @@ impl KubedogApp {
 
         // ----- right: details and files -----
         ui.scope_builder(egui::UiBuilder::new().max_rect(right.shrink2(egui::vec2(40.0, 0.0))), |ui| {
+            ui.add_space(40.0_f32.max(self.navigation_rect.bottom() - ui.cursor().top()));
             egui::ScrollArea::vertical().id_salt("start-right").auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_space(40.0);
                 match &focused {
                     None => {
                         ui.label(RichText::new("No cluster selected").size(z(18.0)).color(TEXT_SUBTLE()));
