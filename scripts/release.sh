@@ -404,7 +404,7 @@ cask "kubedog-app" do
   version "$V"
   sha256 "$(sum macos-arm64.dmg)"
 
-  url "$BASE/kubedog-$V-macos-arm64.dmg"
+  url "https://github.com/$GH_REPO/releases/download/v#{version}/kubedog-#{version}-macos-arm64.dmg"
   name "Kubedog"
   desc "Fast desktop app for Kubernetes clusters"
   homepage "https://github.com/$GH_REPO"
