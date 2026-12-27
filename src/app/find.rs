@@ -87,7 +87,7 @@ impl Highlight {
 
     fn paint(self, ui: &Ui, rect: egui::Rect, current: bool) {
         let color = self.color();
-        let stroke = Stroke::new(if current { 2.0 } else { 1.0 }, color);
+        let stroke = Stroke::new(if current { 3.0 } else { 2.0 }, color);
         match self {
             Self::Outline => {
                 if current {
@@ -95,7 +95,7 @@ impl Highlight {
                         .rect_filled(rect, 2.0, color.linear_multiply(0.24));
                 }
                 ui.painter()
-                    .rect_stroke(rect.expand(1.0), 2.0, stroke, egui::StrokeKind::Inside);
+                    .rect_stroke(rect.expand(2.0), 3.0, stroke, egui::StrokeKind::Inside);
             }
             Self::Underline => {
                 if current {
@@ -112,7 +112,7 @@ impl Highlight {
                 );
                 if current {
                     ui.painter()
-                        .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+                        .rect_stroke(rect, 2.0, Stroke::new(2.0, color), egui::StrokeKind::Inside);
                 }
             }
         }
