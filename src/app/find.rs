@@ -498,7 +498,15 @@ impl SearchUi for Ui {
         let (pos, g, r) = label.layout_in_ui(self);
         mark(self, pos, &g);
         if self.is_rect_visible(r.rect) {
-            self.painter().galley(pos, g, TEXT_DEFAULT());
+            // layout_in_ui gives selectable labels drag sense, but skips Label's
+            // selection and copy handler. Keep it when painting over Find marks.
+            if r.sense.senses_drag() {
+                egui::text_selection::LabelSelectionState::label_text_selection(
+                    self, &r, pos, g, TEXT_DEFAULT(), Stroke::NONE,
+                );
+            } else {
+                self.painter().galley(pos, g, TEXT_DEFAULT());
+            }
         }
         r
     }
@@ -697,6 +705,41 @@ mod tests {
             });
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn copy_part_of_a_revealed_value_with_find_active() {
+        let ctx = egui::Context::default();
+        let mut find = Find { open: true, focus: true, text: "beta".into(), ..Default::default() };
+        let mut frame = |events| {
+            let mut rect = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let area = ui.max_rect();
+                    assert!(find.begin(ui, "Find"));
+                    let label = egui::Label::new(RichText::new("one-beta-two").monospace())
+                        .wrap().sense(Sense::click());
+                    let value = ui.find_add(label);
+                    assert!(!value.clicked(), "dragging should not hide the value");
+                    rect = value.rect;
+                    find.end(ui, area);
+                });
+            });
+            out.textures_delta.clear();
+            (rect, out.platform_output.commands)
+        };
+        let (rect, _) = frame(vec![]);
+        let at = |i: f32| egui::pos2(rect.left() + rect.width() * i / 12.0, rect.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(at(4.0)), button(at(4.0), true)]);
+        frame(vec![egui::Event::PointerMoved(at(9.0))]);
+        frame(vec![button(at(9.0), false)]);
+        let (_, commands) = frame(vec![egui::Event::Copy]);
+        assert!(commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "beta-")), "{commands:?}");
+        assert_eq!(find.text, "beta");
+        assert_eq!(find.count, 1);
     }
 
     #[test]
