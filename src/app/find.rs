@@ -660,6 +660,7 @@ pub(super) fn section_matches(name: &str) -> bool {
         "General" => "theme colour font size refresh performance air-gapped updates language",
         "Clusters" => "kubeconfig namespace context cloud login lock permissions",
         "Sidebar" => "menu groups sections navigation favourites",
+        "Elasticsearch" => "eck operator namespace licence license discovery elastic-licensing test connection",
         "Rancher" => "url server username password access connection",
         "Logs" => "lines font size wrap timestamps follow colour",
         "About" => "version updates license licence",

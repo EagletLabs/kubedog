@@ -53,15 +53,45 @@ const ECK_MAP: &str = "elastic-licensing";
 /// What's kept of it: the licence, the count, and the memory per kind of thing run; anything else is left behind.
 const ECK_KEYS: [&str; 5] = ["eck_license_level", "eck_license_expiry_date", "enterprise_resource_units", "max_enterprise_resource_units", "timestamp"];
 
-/// Every elastic-licensing config map the account may read, wherever it is.
-fn eck_fetch(k: &Kubectl, ctx: &str, reach: &scope::Reach, seen: &[String]) -> Result<String, String> {
+pub(super) fn valid_operator_ns(ns: &str) -> bool {
+    (1..=63).contains(&ns.len()) && !ns.starts_with('-') && !ns.ends_with('-')
+        && ns.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn eck_direct_args(ctx: &str, ns: &str) -> Result<Vec<String>, String> {
+    if !valid_operator_ns(ns) {
+        return Err("Invalid operator namespace".into());
+    }
+    Ok(scope::get_args(ctx, "configmap", Some(ns), &[ECK_MAP, "-o", "json"]))
+}
+
+fn eck_fetch(k: &Kubectl, ctx: &str, reach: &scope::Reach, seen: &[String], ns: &str) -> Result<String, String> {
+    if !ns.is_empty() {
+        let raw = k.run(&eck_direct_args(ctx, ns)?).map_err(|e| format!("{ns}/{ECK_MAP}: {e}"))?;
+        let map: Value = serde_json::from_str(&raw).map_err(|_| format!("Invalid response for {ns}/{ECK_MAP}"))?;
+        if map["metadata"]["name"] != ECK_MAP || map["metadata"]["namespace"] != ns {
+            return Err(format!("Expected ConfigMap {ns}/{ECK_MAP}"));
+        }
+        return Ok(serde_json::json!({"found": [eck_slim(&map)], "searched": ns}).to_string());
+    }
+    let names = reach.limit(k, ctx, false).map(|p| expand_namespaces(k, ctx, &p, seen)).transpose()?;
+    let searched = names.as_ref().map(|n| n.join(", ")).unwrap_or_else(|| "all namespaces".into());
+    let targets = match &names {
+        Some(list) => list.iter().map(|n| Some(n.as_str())).collect(),
+        None => vec![None],
+    };
     let sel = format!("--field-selector=metadata.name={ECK_MAP}");
     let mut found = vec![];
-    for t in reach.each(k, ctx, false, seen, |ns| scope::get_args(ctx, "configmaps", ns, &[&sel, "-o", "json"]))? {
-        found.extend(kube::parse_items(&t)?.iter().map(eck_slim));
+    let mut failed = vec![];
+    for target in targets {
+        let args = scope::get_args(ctx, "configmaps", target, &[&sel, "-o", "json"]);
+        match k.run(&args) {
+            Ok(t) => found.extend(kube::parse_items(&t)?.iter().map(eck_slim)),
+            Err(e) => failed.push(format!("{}: {}", target.unwrap_or("all namespaces"), truncate(&e, 180))),
+        }
     }
     found.sort_by(|a, b| a["ns"].as_str().cmp(&b["ns"].as_str()));
-    Ok(serde_json::json!({ "found": found, "some": reach.limit(k, ctx, false).is_some() }).to_string())
+    Ok(serde_json::json!({"found": found, "searched": searched, "failed": failed, "some": names.is_some()}).to_string())
 }
 
 fn eck_slim(o: &Value) -> Value {
@@ -165,11 +195,18 @@ fn eck_ends(e: &Eck, now: i64) -> Option<(String, Tone)> {
 fn eck_checks(v: &Value, now: i64) -> Vec<Check> {
     let mut out = vec![];
     let found = v["found"].as_array().cloned().unwrap_or_default();
-    if found.is_empty() {
-        let why = if v["some"].as_bool() == Some(true) { "not in the namespaces your account may read" } else { "the operator hasn't written it" };
+    if let Some(errors) = v["failed"].as_array().filter(|a| !a.is_empty()) {
+        let title = if found.is_empty() { "ECK licence not known" } else { "Incomplete ECK licence search" };
+        out.push(Check { tone: Tone::Muted, title: title.into(), detail: format!("{ECK_MAP} · {}", errors[0].as_str().unwrap_or_default()) });
+    } else if found.is_empty() {
+        let why = if v["some"].as_bool() == Some(true) { "not in the namespaces your account may read" } else { "not found in the cluster" };
         out.push(Check { tone: Tone::Muted, title: "ECK licence not known".into(), detail: format!("config map {ECK_MAP}: {why}") });
     }
     for e in found.iter().map(eck_read) {
+        if e.level.is_empty() {
+            out.push(Check { tone: Tone::Muted, title: "ECK licence not known".into(), detail: format!("{}/{ECK_MAP} has no eck_license_level", e.ns) });
+            continue;
+        }
         let kind = eck_level(&e.level);
         let (title, detail, tone) = match (eck_ends(&e, now), &e.ends) {
             (Some((when, tone)), Some((_, day))) => {
@@ -427,13 +464,104 @@ impl KubedogApp {
         format!("es|{}|{}|{}", id.ctx, id.ns, id.name)
     }
 
-    fn eck_key(ctx: &str) -> String {
-        format!("eck|{ctx}")
+    fn eck_key(&self, ctx: &str) -> String {
+        let ns = self.prefs.eck_namespaces.get(ctx).map(String::as_str).unwrap_or("");
+        format!("eck|{ns}|{ctx}")
+    }
+
+    fn ask_eck(&mut self, ctx: &str, force: bool) {
+        let key = self.eck_key(ctx);
+        let ns = self.prefs.eck_namespaces.get(ctx).cloned().unwrap_or_default();
+        let reach = self.reach(ctx);
+        let seen = self.namespaces.get(ctx).cloned().unwrap_or_default();
+        let ctx = ctx.to_owned();
+        self.ask(&key, 600, force, move |k| eck_fetch(k, &ctx, &reach, &seen, &ns));
+    }
+
+    pub(super) fn eck_settings(&mut self, ui: &mut Ui) {
+        settings::title(ui, "Elasticsearch", "ECK operator licence");
+        work::said(ui, "Leave the namespace blank for automatic discovery. A named namespace reads only the elastic-licensing ConfigMap there, even outside the cluster’s namespace list.", TEXT_MUTED());
+        if self.power_off("elastic") {
+            work::said(ui, "Enable Elasticsearch in Settings → Superpowers first.", TEXT_MUTED());
+            return;
+        }
+        if !self.connected || self.active.is_empty() {
+            work::said(ui, "Open a cluster to configure its ECK operator.", TEXT_MUTED());
+            return;
+        }
+        for ctx in self.active.clone() {
+            ui.add_space(10.0);
+            ui.push_id(&ctx, |ui| card(ui, |ui| {
+                ui.label(RichText::new(ctx_label(&ctx)).strong());
+                let saved = self.prefs.eck_namespaces.get(&ctx).cloned().unwrap_or_default();
+                let id = ui.id().with("eck-namespace");
+                let mut draft = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
+                ui.label("Operator namespace");
+                let width = ui.available_width().min(u(360.0));
+                if filter_box(ui, &mut draft, "Auto-discover", width).changed() {
+                    ui.data_mut(|d| d.insert_temp(id, draft.clone()));
+                }
+                let ns = draft.trim();
+                if !ns.is_empty() && !valid_operator_ns(ns) {
+                    work::said(ui, "Use up to 63 lowercase letters, digits or hyphens. Start and end with a letter or digit.", WARNING());
+                    if button(ui, "Cancel", false, false) {
+                        ui.data_mut(|d| d.remove::<String>(id));
+                    }
+                    return;
+                }
+                let changed = ns != saved;
+                let key = self.eck_key(&ctx);
+                let busy = matches!(self.powers.answers.get(&key), Some(None));
+                let live = !self.demo && self.screenshot.is_none();
+                ui.horizontal_wrapped(|ui| {
+                    if changed && button(ui, "Save", true, false) {
+                        if ns.is_empty() {
+                            self.prefs.eck_namespaces.remove(&ctx);
+                        } else {
+                            self.prefs.eck_namespaces.insert(ctx.clone(), ns.to_owned());
+                        }
+                        ui.data_mut(|d| d.remove::<String>(id));
+                        self.save();
+                        if live { self.test_eck(&ctx); }
+                    }
+                    if changed && button(ui, "Cancel", false, false) {
+                        ui.data_mut(|d| d.remove::<String>(id));
+                    }
+                    if !changed && ui.add_enabled_ui(live && !busy, |ui| button(ui, "Test connection", false, false)).inner {
+                        self.test_eck(&ctx);
+                    }
+                });
+                if changed {
+                    work::said(ui, "Save to check the operator licence.", TEXT_MUTED());
+                    return;
+                }
+                match self.powers.answers.get(&key) {
+                    None => work::said(ui, "No licence check yet.", TEXT_MUTED()),
+                    Some(None) => work::said(ui, "Checking elastic-licensing…", TEXT_MUTED()),
+                    Some(Some(Err(e))) => work::said(ui, &truncate(e, 360), WARNING()),
+                    Some(Some(Ok(v))) => {
+                        work::said(ui, &format!("Searched {}", v["searched"].as_str().unwrap_or_default()), TEXT_MUTED());
+                        for check in eck_checks(v, kube::now_secs()) {
+                            work::said(ui, &format!("{} · {}", check.title, check.detail), TEXT_DEFAULT());
+                        }
+                    }
+                }
+            }));
+        }
+    }
+
+    fn test_eck(&mut self, ctx: &str) {
+        let key = self.eck_key(ctx);
+        if matches!(self.powers.answers.get(&key), Some(None)) {
+            return;
+        }
+        self.powers.answers.remove(&key);
+        self.ask_eck(ctx, true);
     }
 
     /// The operator's licence in this cluster, looked over; nothing while it's being read.
     fn eck_list(&self, ctx: &str) -> Vec<Check> {
-        match self.answer(&Self::eck_key(ctx)) {
+        match self.answer(&self.eck_key(ctx)) {
             Some(Ok(v)) => eck_checks(v, kube::now_secs()),
             Some(Err(e)) => vec![Check { tone: Tone::Muted, title: "ECK licence not known".into(), detail: format!("couldn't read {ECK_MAP}: {}", truncate(e, 160)) }],
             None => vec![],
@@ -458,9 +586,7 @@ impl KubedogApp {
             if self.es_items(&c).is_empty() {
                 continue;
             }
-            let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
-            let ctx = c.clone();
-            self.ask(&Self::eck_key(&c), 600, force, move |k| eck_fetch(k, &ctx, &reach, &seen));
+            self.ask_eck(&c, force);
         }
         let Some(id) = self.es_sel.clone() else { return };
         let tls = self.es_object(&id).map(|o| o["spec"]["http"]["tls"]["selfSignedCertificate"]["disabled"].as_bool() != Some(true)).unwrap_or(true);
@@ -469,7 +595,7 @@ impl KubedogApp {
     }
 
     pub(super) fn elastic_ready(&self) -> bool {
-        let eck_asking = self.active.iter().any(|c| matches!(self.powers.answers.get(&Self::eck_key(c)), Some(None)));
+        let eck_asking = self.active.iter().any(|c| matches!(self.powers.answers.get(&self.eck_key(c)), Some(None)));
         self.has_elastic() && !eck_asking && self.es_sel.as_ref().map(|id| !self.login_allowed(&Self::es_key(id)) || self.served.get(&Self::es_key(id)).map(|s| s.fetched.is_some()).unwrap_or(false)).unwrap_or(true)
     }
 
@@ -516,7 +642,7 @@ impl KubedogApp {
         ctxs.dedup();
         let multi = self.active.len() > 1;
         let now = kube::now_secs();
-        let lic: Vec<(String, Option<Result<Value, String>>)> = ctxs.into_iter().map(|c| { let a = self.answer(&Self::eck_key(&c)).cloned(); (c, a) }).collect();
+        let lic: Vec<(String, Option<Result<Value, String>>)> = ctxs.into_iter().map(|c| { let a = self.answer(&self.eck_key(&c)).cloned(); (c, a) }).collect();
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             open = self.super_cards(ui, &cards);
@@ -536,9 +662,8 @@ impl KubedogApp {
                 };
                 let note = match a {
                     None => continue,
-                    Some(Ok(v)) if found.is_empty() => eck_checks(v, now),
+                    Some(Ok(v)) => eck_checks(v, now).into_iter().filter(|c| c.tone == Tone::Muted).collect(),
                     Some(Err(_)) => self.eck_list(c),
-                    _ => vec![],
                 };
                 ui.add_space(4.0);
                 if !note.is_empty() {
@@ -795,6 +920,44 @@ mod tests {
     }
 
     #[test]
+    fn eck_preferences_and_direct_read() {
+        let p = prefs_from_json(&serde_json::json!({"eck_namespaces":{"shop":"eck-operator","other":"--all"}}));
+        assert_eq!(prefs_to_json(&p)["eck_namespaces"], serde_json::json!({"shop":"eck-operator"}));
+        for n in ["", "-n", "a-", "a b", "a/b", "ECK", "*", &"a".repeat(64)] {
+            assert!(eck_direct_args("shop", n).is_err());
+        }
+        let args = eck_direct_args("shop", "eck-operator").unwrap();
+        assert_eq!(&args[..9], ["--context", "shop", "get", "configmap", "-n", "eck-operator", "elastic-licensing", "-o", "json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eck_named_get_works_when_listing_is_forbidden() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("kubedog-eck-{}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut file, br#"#!/bin/sh
+case "$*" in
+  *"get configmap -n eck-operator elastic-licensing -o json"*) echo '{"metadata":{"name":"elastic-licensing","namespace":"eck-operator"},"data":{"eck_license_level":"basic","unrelated":"omit"}}';;
+  *"get configmaps -n shop "*) echo '{"items":[]}';;
+  *) echo Forbidden >&2; exit 1;;
+esac
+"#).unwrap();
+        drop(file);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let k = Kubectl { bin: Some(path.clone()), kubeconfig: None, helm: None, cnpg: None, wsl: None };
+        let reach = scope::Reach { set: Some(vec!["shop".into(), "restricted".into()]), own: "shop".into(), known: Default::default() };
+        let auto = eck_fetch(&k, "shop", &reach, &[], "").unwrap();
+        let direct = eck_fetch(&k, "shop", &reach, &[], "eck-operator").unwrap();
+        let denied = eck_fetch(&k, "shop", &reach, &[], "other").unwrap_err();
+        std::fs::remove_file(path).unwrap();
+        let checks = eck_checks(&serde_json::from_str(&auto).unwrap(), 0);
+        assert!(checks[0].detail.contains("restricted") && checks[0].detail.contains("Forbidden"));
+        assert!(direct.contains("basic") && !direct.contains("unrelated"));
+        assert!(denied.contains("other/elastic-licensing"));
+    }
+
+    #[test]
     fn eck_licence() {
         let now = kube::parse_time("2026-12-07T12:00:00Z").unwrap();
         assert_eq!(eck_time("2027-01-01T00:59:59+01:00"), kube::parse_time("2026-12-31T23:59:59Z"));
@@ -829,7 +992,7 @@ mod tests {
         assert_eq!(one(serde_json::json!({"ns": "elastic-system", "eck_license_level": "basic"}))[0].tone, Tone::Success);
         // Not found: why depends on whether the whole cluster was read.
         let none = |some: bool| eck_checks(&serde_json::json!({"found": [], "some": some}), now)[0].detail.clone();
-        assert!(none(true).contains("may read") && none(false).contains("hasn't written"));
+        assert!(none(true).contains("may read") && none(false).contains("not found"));
     }
 
     #[test]

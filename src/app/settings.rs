@@ -5,11 +5,12 @@
 use super::*;
 
 /// Section names, in the order they're listed.
-pub(super) const SECTIONS: [(&str, &str); 13] = [
+pub(super) const SECTIONS: [(&str, &str); 14] = [
     ("General", "⚙"),
     ("Clusters", "◆"),
     ("Sidebar", "☰"),
     ("Superpowers", "⚡"),
+    ("Elasticsearch", "◆"),
     ("Rancher", "◆"),
     ("Helpers", "⚙"),
     ("Special monitoring", "◎"),
@@ -57,29 +58,31 @@ impl KubedogApp {
         ui.painter().vline(left.right(), area.y_range(), Stroke::new(1.0, BORDER_SUBTLE()));
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(left.shrink2(egui::vec2(10.0, 0.0))), |ui| {
-            ui.add_space(10.0);
-            ui.find_label(RichText::new("Settings").size(z(20.0)).color(TEXT_DEFAULT()));
-            ui.add_space(12.0);
-            for (name, icon) in SECTIONS {
-                let on = self.settings_section == name;
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(32.0)), Sense::click());
-                let p = ui.painter();
-                if on {
-                    p.rect_filled(r, CornerRadius::same(6), BG_SELECTED());
-                    p.rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())), CornerRadius::same(2), PRIMARY_TEXT());
-                } else if resp.hovered() {
-                    p.rect_filled(r, CornerRadius::same(6), BG_HOVER());
+            egui::ScrollArea::vertical().id_salt("settings-sections").show(ui, |ui| {
+                ui.add_space(10.0);
+                ui.find_label(RichText::new("Settings").size(z(20.0)).color(TEXT_DEFAULT()));
+                ui.add_space(12.0);
+                for (name, icon) in SECTIONS {
+                    let on = self.settings_section == name;
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(32.0)), Sense::click());
+                    let p = ui.painter();
+                    if on {
+                        p.rect_filled(r, CornerRadius::same(6), BG_SELECTED());
+                        p.rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())), CornerRadius::same(2), PRIMARY_TEXT());
+                    } else if resp.hovered() {
+                        p.rect_filled(r, CornerRadius::same(6), BG_HOVER());
+                    }
+                    p.text(r.left_center() + egui::vec2(20.0, 0.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(z(13.0)), TEXT_SUBTLE());
+                    p.text(r.left_center() + egui::vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(z(14.5)), if on { TEXT_DEFAULT() } else { TEXT_MUTED() });
+                    if find::section_matches(name) {
+                        p.circle_filled(r.right_center() - egui::vec2(u(7.0), 0.0), u(3.0), PRIMARY_TEXT());
+                    }
+                    if resp.clicked() {
+                        self.select_found_section(name);
+                    }
+                    ui.add_space(2.0);
                 }
-                p.text(r.left_center() + egui::vec2(20.0, 0.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(z(13.0)), TEXT_SUBTLE());
-                p.text(r.left_center() + egui::vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(z(14.5)), if on { TEXT_DEFAULT() } else { TEXT_MUTED() });
-                if find::section_matches(name) {
-                    p.circle_filled(r.right_center() - egui::vec2(u(7.0), 0.0), u(3.0), PRIMARY_TEXT());
-                }
-                if resp.clicked() {
-                    self.select_found_section(name);
-                }
-                ui.add_space(2.0);
-            }
+            });
         });
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(right.shrink2(egui::vec2(28.0, 0.0))), |ui| {
@@ -88,6 +91,7 @@ impl KubedogApp {
                 match self.settings_section {
                     "Clusters" => self.settings_clusters(ui),
                     "Sidebar" => self.settings_sidebar(ui),
+                    "Elasticsearch" => self.eck_settings(ui),
                     "Rancher" => self.rancher_panel(ui, true),
                     "Helpers" => self.settings_netlab(ui),
                     "Superpowers" => self.settings_powers(ui),

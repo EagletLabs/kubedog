@@ -774,7 +774,11 @@ The short version is in the [README](../README.md). This is the whole list.
   resource units in use against those the licence counts, and the memory it manages, split by what
   it runs (Elasticsearch, Kibana, APM Server, Logstash...). Read from its
   `elastic-licensing` config map, found by name in whatever namespace the operator runs in (with a
-  limited account, in the namespaces it may read); no login needed.
+  limited account, in the namespaces it may read). In **Settings → Elasticsearch**, set the operator
+  namespace per cluster and click **Save** to read that single ConfigMap directly, even outside the
+  configured namespace list. This needs permission to get the named ConfigMap. It does not require
+  listing ConfigMaps or logging in to Elasticsearch. **Test connection** repeats the check and shows
+  where Kubedog looked and any access errors. Clear the field and save to restore automatic discovery.
 - **Autoscaling:** one line per workload for what scales it: an HPA, a KEDA scaled object (with the HPA it
   makes, shown as one) or a KEDA scaled job. In words: at its maximum, at its minimum, can't read its metric (an
   HPA's `ScalingActive` false for a metric, a metric with no reading, KEDA not ready because of its scaler, or on

@@ -3331,6 +3331,7 @@ pub(crate) struct Prefs {
     grafana: HashMap<String, grafana::Conf>,
     /// Certificate authorities (PEM) kept once for all of Kubedog; a server uses them when its settings say so.
     authorities: String,
+    eck_namespaces: HashMap<String, String>,
     rancher: HashMap<String, String>,
     proxmox: Vec<proxmox::Conf>,
     /// An Aqua console per cluster (never its password).
@@ -3480,6 +3481,7 @@ impl Default for Prefs {
             grafana: HashMap::new(),
             authorities: String::new(),
             rancher: HashMap::new(),
+            eck_namespaces: HashMap::new(),
             proxmox: vec![],
             aqua: HashMap::new(),
             netlab: nethelp::Prefs::default(),
@@ -3629,6 +3631,10 @@ fn prefs_from_json(v: &Value) -> Prefs {
         theme: crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).0,
         logins: strs("logins"),
         netlab: nethelp::Prefs::from_json(&v["netlab"]),
+        eck_namespaces: v["eck_namespaces"].as_object().into_iter().flatten().filter_map(|(ctx, n)| {
+            let ns = n.as_str()?;
+            elastic::valid_operator_ns(ns).then(|| (ctx.clone(), ns.to_owned()))
+        }).collect(),
         rancher: v["rancher"].as_object().into_iter().flatten().filter_map(|(k,v)| Some((k.clone(),rancher::server(v.as_str()?).ok()?))).collect(),
         proxmox: v["proxmox"].as_array().map(|l| l.iter().map(proxmox::Conf::from_json).collect()).unwrap_or_default(),
         grafana: v["grafana"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), grafana::Conf::from_json(c))).collect()).unwrap_or_default(),
@@ -3736,6 +3742,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "ctx_alias": p.ctx_alias,
         "powers": p.powers,
         "netlab": p.netlab.json(),
+        "eck_namespaces": p.eck_namespaces,
         "rancher": p.rancher,
         "proxmox": p.proxmox.iter().filter(|c| **c != Default::default()).map(|c| c.json()).collect::<Vec<_>>(),
         "ai": p.ai.json(),
