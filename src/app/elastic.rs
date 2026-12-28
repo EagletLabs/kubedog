@@ -479,10 +479,10 @@ impl KubedogApp {
     }
 
     pub(super) fn eck_settings(&mut self, ui: &mut Ui) {
-        settings::title(ui, "Elasticsearch", "ECK operator licence");
+        ui.find_label(RichText::new("ECK operator licence").strong());
         work::said(ui, "Leave the namespace blank for automatic discovery. A named namespace reads only the elastic-licensing ConfigMap there, even outside the cluster’s namespace list.", TEXT_MUTED());
         if self.power_off("elastic") {
-            work::said(ui, "Enable Elasticsearch in Settings → Superpowers first.", TEXT_MUTED());
+            work::said(ui, "Choose Auto or On for Elasticsearch to check its licence.", TEXT_MUTED());
             return;
         }
         if !self.connected || self.active.is_empty() {

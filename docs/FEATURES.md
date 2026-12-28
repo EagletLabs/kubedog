@@ -354,7 +354,7 @@ The short version is in the [README](../README.md). This is the whole list.
   OVN itself, not yet in a cluster.) **Packets:** opens pcap and pcapng files and says what went wrong in them, from
   headers only: names not found, refused and unanswered connections, resets, packets sent again, TLS alerts,
   packets that are too big; each conversation as a picture of arrows. None of it goes to AI. **Helpers** (off for every
-  cluster until switched on in Settings > Helpers, then behind the lock and a confirmation): a short
+  cluster until switched on in Settings > Superpowers > Health (Network Lab), then behind the lock and a confirmation): a short
   capture at a pod or node, and tests beside an app that has no tools, from a namespace or from a node. A helper has
   Kubedog's label only, no token, ends by itself and is removed. (Tried in a kind cluster, not on OpenShift.)
 - **Shell:** full-size terminals, each set up for one cluster: kubectl, helm, argocd (`acd` uses your cluster rights
@@ -362,11 +362,11 @@ The short version is in the [README](../README.md). This is the whole list.
   namespace. `kx` and `kn` switch them for that shell only; your own kubeconfig is never changed. While a cluster is
   protected, zsh and bash ask before a command that changes something (a reminder, not a wall: scripts and programs like
   k9s don't ask). A panel lists ready commands for the tools you have; a click types one, you press Enter.
-  On Windows it's PowerShell, or a Linux in WSL (Settings > Terminal, or the + menu): the tools are that Linux's, the
+  On Windows it's PowerShell, or a Linux in WSL (Settings > Superpowers > Shell, or the + menu): the tools are that Linux's, the
   clusters are the ones opened in Kubedog. Kubedog doesn't install tools there: kubectl has to be in that Linux, and
   helm, argocd and the others if you want them; the shell and the panel say which are missing. A Linux that runs now is
   listed first, whatever it's called. (The Linux side was tried in Ubuntu and Debian; not yet in WSL itself.)
-- **The whole app through WSL (Windows, Settings > Terminal):** with a Linux chosen for the Shell, a tick makes all of
+- **The whole app through WSL (Windows, Settings > Superpowers > Shell):** with a Linux chosen for the Shell, a tick makes all of
   Kubedog work through it: kubectl and helm run in that Linux, and the clusters are the ones in its own kubeconfig
   (`~/.kube/config` there, or what `KUBECONFIG` says in its shell), so logins made there work in Kubedog. The
   kubeconfig files added in Kubedog aren't used meanwhile. Not yet tried on a Windows PC with WSL.
@@ -379,7 +379,7 @@ The short version is in the [README](../README.md). This is the whole list.
     they reserve and don't use, and the workloads that ask for more than they use. A request is suggested (with
     Copy and Apply, which asks first, through the lock) only from a whole day of history in Prometheus: the 95th
     percentile of CPU and the most memory of each container over the past day, with half as much again. That day is
-    read through the Grafana set up for the cluster in Settings > Special monitoring, only once you've logged in to
+    read through the Grafana set up for the cluster in Settings > Superpowers > Nodes (Grafana), only once you've logged in to
     it, at most every half hour, with three fixed questions; no other connection is made. Without it, or with less
     than a day of readings, it says "needs a day of history from Prometheus" and suggests nothing (before, a
     suggestion came after about ten minutes of Kubedog's own readings). Where only some namespaces are read, it says
@@ -720,6 +720,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Superpowers** includes tools discovered in the open clusters, including
   Monitoring, Postgres, Elasticsearch, Pulsar, S3 storage, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.
+  Settings > Superpowers sorts pages by **Kind** using the sidebar groups, or by **Name** from A to Z. Tab switches stay with their page. Kubedog remembers the order for each cluster or combination of clusters.
+  Click **Configure** beside a component to open its settings in place. Shared certificates are at the top of Superpowers.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
   than they use, quotas, and what your account may do.
@@ -730,7 +732,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Nodes from a Grafana (optional, per cluster; the Nodes tab of Monitoring):** for accounts that may not read nodes, and for history.
   Cards per node, what needs a look, a heat timeline up to 7 days, and a page per node. Once Grafana shows a
   cluster's nodes, the notice that your account can't list nodes is no longer shown for that cluster. Set it up in
-  Settings > Special monitoring: address, login, data source (Prometheus with node exporter figures), and your own
+  Settings > Superpowers > Nodes (Grafana): address, login, data source (Prometheus with node exporter figures), and your own
   certificate authority (file, paste or drop). Reads only; certificates are always checked. The password is asked
   for once per run and kept in memory only, or, with a tick, kept in the system's keychain once Grafana accepts it,
   so it isn't asked again. It is never in the settings, and a settings file doesn't carry it or say that it's kept.
@@ -743,7 +745,7 @@ The short version is in the [README](../README.md). This is the whole list.
   it (a CVE's link opens in the browser only when clicked). Which containers run comes from Kubedog's own pod lists,
   never from Aqua, so accounts limited to a few namespaces see only their own. Aqua is asked about an image by its
   registry (matched to Aqua's registries by their address and prefixes; an image whose registry Aqua doesn't have isn't
-  asked about), name and tag, at most every 15 minutes. Set it up in Settings > Special monitoring: the console's
+  asked about), name and tag, at most every 15 minutes. Set it up in Settings > Superpowers > Aqua Security: the console's
   address, a user name, your own certificate authority, the shared ones, and "keep it in the keychain", as for Grafana.
   The login is one POST that gives a token; after that only GET requests, so nothing starts a scan and nothing in Aqua
   changes. The password and the token stay in memory (the password in the keychain when ticked), only go to the
@@ -751,7 +753,7 @@ The short version is in the [README](../README.md). This is the whole list.
   to the address (no proxy), certificates always checked, no redirects; plain http only to this computer. It works
   air-gapped. What Aqua says is never given to AI. The Aqua settings stay on this computer: a settings file doesn't
   carry them. Auto shows the page once a cluster has a console set up; Off reads nothing.
-- **Shared certificate authorities** (Settings > Special monitoring): an authority of your own that signs several
+- **Shared certificate authorities** (Settings > Superpowers > Shared certificates): an authority of your own that signs several
   servers is added once and kept for all of Kubedog. Each Grafana, Aqua console and Proxmox uses it when "Also trust the
   shared certificate authorities" is ticked in its settings, and an Ai Agent channel to a server of your own when its
   form picks them; nothing else does. When adding a certificate for one
@@ -774,7 +776,7 @@ The short version is in the [README](../README.md). This is the whole list.
   resource units in use against those the licence counts, and the memory it manages, split by what
   it runs (Elasticsearch, Kibana, APM Server, Logstash...). Read from its
   `elastic-licensing` config map, found by name in whatever namespace the operator runs in (with a
-  limited account, in the namespaces it may read). In **Settings → Elasticsearch**, set the operator
+  limited account, in the namespaces it may read). In **Settings → Superpowers → Elasticsearch → Configure**, set the operator
   namespace per cluster and click **Save** to read that single ConfigMap directly, even outside the
   configured namespace list. This needs permission to get the named ConfigMap. It does not require
   listing ConfigMaps or logging in to Elasticsearch. **Test connection** repeats the check and shows
@@ -1150,7 +1152,7 @@ Component pages match known container image names. Renamed images can be missed 
 | Platform tools | Backstage, OpenCost and Kubecost |
 | Registry & delivery | Harbor, Spegel, vCluster and Goldilocks |
 | Service runtimes | Linkerd, Dapr, NATS and SPIRE |
-| Rancher | Visible server or agent pods, or a server saved in Settings → Rancher |
+| Rancher | Visible server or agent pods, or a server saved in Settings → Superpowers → Rancher → Configure |
 
 Component diagnostics use the named container's status, including image pulls, startup failures, crash loops and memory terminations. Additional clues include GPU limits, PVC mounts, component roles and configured readiness probes. For unready pods, Kubedog shows the most recent recognised warning in the past 30 minutes by pod UID. It does not show the raw event message in the diagnostics column.
 
@@ -1179,7 +1181,7 @@ When status fields are available, the diagnostics column distinguishes outdated 
 
 ### Connecting directly to Rancher
 
-Open a cluster, then choose **Settings → Rancher**. Enter the server root, for example `https://rancher.example.com`, without the dashboard path. Saving it makes Rancher visible in Auto even if your account cannot list the server or agent pods. Off disables the connection.
+Open a cluster, then choose **Settings → Superpowers → Rancher → Configure**. Enter the server root, for example `https://rancher.example.com`, without the dashboard path. Saving it makes Rancher visible in Auto even if your account cannot list the server or agent pods. Off disables the connection.
 
 Choose **Local account** for a Rancher username and password or **API token** for a bearer token. For SSO, use a token issued by Rancher. Connect signs in to the local provider when needed, then reads the clusters visible to that account from the Rancher v3 API. The Rancher page lists their names, IDs, state, Ready and Connected conditions. Refresh reads the list again. This list can include clusters outside the current Kubernetes context. It does not import kubeconfigs or change access to Kubernetes resources.
 
@@ -1187,7 +1189,7 @@ Only the address is saved locally, per context. The app checks HTTPS with the sy
 
 ### Helpers, timings and sign-in
 
-**Settings → Helpers** has a master switch and a choice per cluster. Existing enabled clusters retain their selection.
+**Settings → Superpowers → Health (Network Lab) → Configure** has a master switch and a choice per cluster. Existing enabled clusters retain their selection.
 Local helper permissions and image choices stay out of settings transfers. OpenShift keeps its own tools image by default.
 Other clusters use `ghcr.io/pezzking/kubedog-helper` tagged with the app version. A cluster-specific image overrides the image set for all clusters. For a custom mirror without a tag, Kubedog uses the app version.
 Use a fixed tag or digest when the mirror uses a different scheme.
@@ -1211,7 +1213,7 @@ The following actions require an unlocked cluster and confirmation.
 
 Separate helper pods have the label `kubedog-helper=netlab`. They require create, get, exec and delete permissions for the operation. Ephemeral containers need permission to patch `pods/ephemeralcontainers` and use exec. They stop automatically and remain listed until the original pod goes away.
 
-For an offline cluster, verify the release checksums and load the archive for the Linux node architecture with `docker load -i <archive.tar>`. Mirror the loaded image to a registry reachable from the cluster. Set the repository and tag or digest under **Settings → Helpers**. Loading an image on the desktop alone does not install it on cluster nodes.
+For an offline cluster, verify the release checksums and load the archive for the Linux node architecture with `docker load -i <archive.tar>`. Mirror the loaded image to a registry reachable from the cluster. Set the repository and tag or digest under **Settings → Superpowers → Health (Network Lab) → Configure**. Loading an image on the desktop alone does not install it on cluster nodes.
 
 **General → Refresh → Measure** gives a separate reading for each cluster. Copy timings omits cluster names,
 addresses and error text. Missing AWS or Google executables are identified separately from expired logins.
@@ -1253,7 +1255,7 @@ gateway cannot establish replication health or free space behind it.
   Harbor route requires an exact Ingress host, a backend Service and a matching Harbor pod selector.
   The endpoint count describes the Service. A matching host alone does not establish a cause.
 
-**DNS tests** in Settings → Helpers use the cluster resolver or a selected running kube-dns pod
+**DNS tests** in Settings → Superpowers → Health (Network Lab) → Configure use the cluster resolver or a selected running kube-dns pod
 visible in the current inventory in kube-system. Each test requires confirmation and reports the
 slowest DNS response time. A direct query can be blocked by network policy even if the resolver works.
 

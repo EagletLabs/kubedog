@@ -3283,6 +3283,7 @@ pub(crate) struct Prefs {
     /// Per-context display name and colour (index into the context palette). Kubedog only.
     ctx_alias: HashMap<String, String>,
     /// Superpowers that aren't on Auto: "on" or "off".
+    powers_by_name: bool,
     powers: HashMap<String, String>,
     /// AI: off by default.
     ai: ai::AiPrefs,
@@ -3456,6 +3457,7 @@ impl Default for Prefs {
             log_timestamps: true,
             log_source: true,
             ctx_alias: HashMap::new(),
+            powers_by_name: false,
             powers: HashMap::new(),
             ai: Default::default(),
             ctx_color: HashMap::new(),
@@ -3600,6 +3602,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
             .as_object()
             .map(|m| m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).filter(|(_, x)| !x.trim().is_empty()).collect())
             .unwrap_or_default(),
+        powers_by_name: v["powers_by_name"].as_bool().unwrap_or(false),
         powers: v["powers"].as_object().map(|m| m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).filter(|(_, x)| x == "on" || x == "off").collect()).unwrap_or_default(),
         ai: ai::AiPrefs::from_json(&v["ai"]),
         ctx_color: v["ctx_color"]
@@ -3740,6 +3743,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "log_timestamps": p.log_timestamps,
         "log_source": p.log_source,
         "ctx_alias": p.ctx_alias,
+        "powers_by_name": p.powers_by_name,
         "powers": p.powers,
         "netlab": p.netlab.json(),
         "eck_namespaces": p.eck_namespaces,

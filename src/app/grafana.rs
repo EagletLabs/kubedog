@@ -1098,8 +1098,7 @@ impl KubedogApp {
             ui.label(RichText::new("A Grafana that watches this cluster can show the nodes themselves.").size(z(12.5)).color(TEXT_SUBTLE()));
             if ui.link(RichText::new("Set it up").size(z(12.5))).clicked() {
                 self.grafana.open = Some(ctx.to_string());
-                self.settings_section = "Special monitoring";
-                self.set_view(View::Settings);
+                self.open_power_settings("grafana");
             }
         });
     }
@@ -1154,7 +1153,7 @@ impl KubedogApp {
         let Some(data) = g.data.clone() else {
             if conf.uid.is_empty() {
                 let none = g.sources.as_ref().map(|s| s.is_empty()).unwrap_or(false);
-                ui.label(RichText::new(if none { "This account sees no Prometheus data source. Enter its uid in Settings > Special monitoring, if you know it." } else { "Choosing a data source…" }).color(TEXT_SUBTLE()));
+                ui.label(RichText::new(if none { "This account sees no Prometheus data source. Enter its uid in Settings > Superpowers > Nodes (Grafana), if you know it." } else { "Choosing a data source…" }).color(TEXT_SUBTLE()));
             } else if g.fail.is_none() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1424,8 +1423,7 @@ impl KubedogApp {
 
     // ---------- settings ----------
 
-    pub(super) fn settings_monitoring(&mut self, ui: &mut Ui) {
-        settings::title(ui, "Special monitoring", "Optional. Other systems that know more about your clusters than your own account may see: Grafana, and Aqua Security.");
+    pub(super) fn settings_authorities(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             pg::panel(ui, "Shared certificate authorities", "kept once, for every server that says it uses them");
             let mut e = Conf { ca: self.prefs.authorities.clone(), ..Default::default() };
@@ -1439,7 +1437,9 @@ impl KubedogApp {
                 }
             }
         });
-        ui.add_space(10.0);
+    }
+
+    pub(super) fn settings_grafana(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             pg::panel(ui, "Grafana", "for nodes your account may not read, and for their history");
             let para = |ui: &mut Ui, t: &str| {
@@ -1477,7 +1477,6 @@ impl KubedogApp {
             self.grafana_settings_card(ui, &c);
             ui.add_space(10.0);
         }
-        self.settings_aqua(ui);
     }
 
     fn grafana_settings_card(&mut self, ui: &mut Ui, ctx: &str) {
@@ -1651,7 +1650,7 @@ impl KubedogApp {
             ui.add(egui::Label::new(RichText::new("Needed when the certificate is signed by your own authority. It's only used for this server. A .pem, .crt or .cer file, chains too; never a private key.").size(z(11.5)).color(TEXT_PLACEHOLDER())).wrap());
             let n = self.prefs.authorities.matches("-----BEGIN CERTIFICATE-----").count();
             if n > 0 {
-                changed |= ui.checkbox(&mut e.shared, RichText::new(format!("Also trust the shared certificate authorities ({n}, kept in Settings > Special monitoring)")).size(z(13.0))).changed();
+                changed |= ui.checkbox(&mut e.shared, RichText::new(format!("Also trust the shared certificate authorities ({n}, kept in Settings > Superpowers > Shared certificates)")).size(z(13.0))).changed();
             } else if e.shared {
                 e.shared = false;
                 changed = true;

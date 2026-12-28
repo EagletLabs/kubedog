@@ -88,9 +88,9 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("hive", "Pod Hive", "always there", View::Hive),
     ("releases", "Releases", "always there", View::Releases),
     ("autoscaling", "Autoscaling", "always there", View::Autoscaling),
-    ("grafana", "Nodes (Grafana)", "a Grafana in Settings > Special monitoring", View::Observatory),
+    ("grafana", "Nodes (Grafana)", "a configured Grafana server", View::Observatory),
     ("proxmox", "Proxmox", "one that is set up here, or a cluster that runs on it", View::Proxmox),
-    ("aqua", "Aqua Security", "an Aqua console in Settings > Special monitoring", View::Aqua),
+    ("aqua", "Aqua Security", "a configured Aqua console", View::Aqua),
     ("postgres", "Postgres Clusters", "CloudNativePG clusters", View::Postgres),
     ("elastic", "Elasticsearch", "Elasticsearch run by ECK", View::Elastic),
     ("pulsar", "Pulsar", "pods that run Pulsar", View::Pulsar),
@@ -154,6 +154,8 @@ pub(super) enum Seen {
 
 #[derive(Default)]
 pub(super) struct Powers {
+    configure: Option<&'static str>,
+    reveal_config: bool,
     /// (cluster, kind) -> whether there are any.
     seen: HashMap<(String, String), Seen>,
     pub(super) asked: HashMap<String, Instant>,
@@ -499,6 +501,13 @@ impl KubedogApp {
         o.find.iter().chain(o.more).any(|k| self.active.iter().any(|c| first(c, k))) || self.powers.answers.values().any(|a| a.is_none())
     }
 
+    pub(super) fn open_power_settings(&mut self, id: &'static str) {
+        self.settings_section = "Superpowers";
+        self.powers.configure = Some(id);
+        self.powers.reveal_config = true;
+        self.set_view(View::Settings);
+    }
+
     /// Settings > Superpowers.
     pub(super) fn settings_powers(&mut self, ui: &mut Ui) {
         settings::title(ui, "Superpowers", "Auto shows detected pages. On keeps a page visible. Off hides it and stops its own reads.");
@@ -507,40 +516,74 @@ impl KubedogApp {
         let mut again = false;
         // For pictures.
         if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_SETUP").is_ok() {
-            self.proxmox.setup = std::env::var("KUBEDOG_SHOT_SETUP").as_deref() != Ok("netlab");
-            self.netlab.setup = !self.proxmox.setup;
+            let setup = std::env::var("KUBEDOG_SHOT_SETUP").unwrap_or_default();
+            self.powers.configure = Some(match setup.as_str() {
+                "shell" => "shell",
+                "elastic" => "elastic",
+                "rancher" => "rancher",
+                "netlab" => "netlab",
+                "grafana" => "grafana",
+                "aqua" => "aqua",
+                "certificates" => "certificates",
+                _ => "proxmox",
+            });
+            self.powers.reveal_config = true;
         }
-        ui.horizontal(|ui| {
+        let sort = self.prefs.layouts.get_mut(&self.layout_key)
+            .map_or(&mut self.prefs.powers_by_name, |layout| &mut layout.powers_by_name);
+        let mut by_name = *sort;
+        if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_POWER_SORT").as_deref() == Ok("name") {
+            by_name = true;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sort by");
+            ui.selectable_value(&mut by_name, false, "Kind");
+            ui.selectable_value(&mut by_name, true, "Name");
+            ui.add_space(u(16.0));
             again = button(ui, "Look again", false, false);
             for (t, c) in [("All Auto", Choice::Auto), ("All Off", Choice::Off)] {
                 if button(ui, t, false, false) {
                     change = Some((String::new(), c));
                 }
             }
+            let certs = self.powers.configure == Some("certificates");
+            if button(ui, "Shared certificates", certs, false) {
+                self.powers.configure = (!certs).then_some("certificates");
+            }
         });
-        ui.add_space(8.0);
-        let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, if !o.images.is_empty() { o.images.to_string() } else { o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" } }))).collect());
-        let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
-        // Security's tabs (Images, Policies) sit under it, indented.
-        let mut list = secpage::tabs_under_security(list);
-        // Monitoring is one superpower with the switches of its tabs under it: Alerts and Prometheus, and the Nodes of a Grafana.
-        if let (Some(g), Some(p)) = (list.iter().position(|l| l.0 == "grafana"), list.iter().position(|l| l.0 == "prom")) {
-            let g = list.remove(g);
-            let p = list.iter().position(|l| l.0 == "prom").unwrap_or(p);
-            list.insert(p + 1, g);
-            list.insert(p, ("monitoring", "Monitoring", String::new()));
+        if by_name != *sort && self.screenshot.is_none() {
+            *sort = by_name;
+            self.save();
         }
+        if self.powers.configure == Some("certificates") {
+            self.settings_authorities(ui);
+        }
+        ui.add_space(8.0);
+        let list = settings_rows(by_name);
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (j, (id, label, finds)) in list.iter().enumerate() {
+            let mut last_kind = None;
+            for (j, (kind, (id, label, finds))) in list.iter().enumerate() {
+                let heading = !by_name && last_kind != Some(*kind);
+                if heading {
+                    if j > 0 { ui.add_space(u(12.0)); }
+                    ui.find_label(RichText::new(power_menu::GROUPS_MENU[*kind]).size(z(14.0)).strong().color(PRIMARY_TEXT()));
+                    ui.add_space(u(5.0));
+                    last_kind = Some(*kind);
+                }
                 // Superpowers that are tabs of one page: its name, and the switches of the tabs indented under it.
                 if *id == network::SWITCHES[0] {
-                    self.settings_merged(ui, network::NAME, &network::SWITCHES, j > 0);
+                    self.settings_merged(ui, network::NAME, &network::SWITCHES, j > 0 && !heading);
                 }
                 let indent = if network::SWITCHES.contains(id) || TAB_OF.iter().any(|t| t.0 == *id) || secpage::is_tab(id) { u(18.0) } else { 0.0 };
                 let label = network::switch_label(id).unwrap_or(label);
-                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(40.0)), Sense::hover());
-                if j > 0 {
+                let configurable = matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab" | "rancher" | "elastic")
+                    || (*id == "shell" && (cfg!(windows) || self.screenshot.is_some()) && self.shell_kinds().len() > 1);
+                let stacked = *id != "monitoring" && ui.available_width() < u(if configurable { 555.0 } else { 455.0 });
+                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(if stacked { 70.0 } else { 40.0 })), Sense::hover());
+                let mut r = row;
+                if stacked { r.set_height(u(32.0)); }
+                if j > 0 && !heading {
                     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER_SUBTLE()));
                 }
                 // The merged superpower itself has no switch: the switches of its tabs are the rows under it.
@@ -571,28 +614,26 @@ impl KubedogApp {
                 } else {
                     if op_index(id).is_some_and(|i| !OPS[i as usize].images.is_empty()) { format!("looks for {finds}") } else if op_index(id).is_some() && !self.active.iter().all(|c| self.powers.seen.keys().any(|k| k.0 == *c)) { "looking…".into() } else { format!("not found ({finds})") }
                 };
-                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, (r.width() - u(250.0) - u(if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab" | "rancher") { 330.0 } else { 230.0 })).max(10.0));
-                if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab" | "rancher") {
-                    let open = match *id { "proxmox" => self.proxmox.setup, "netlab" => self.netlab.setup, _ => false };
-                    let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(304.0), r.center().y - u(13.0)), egui::vec2(u(88.0), u(26.0)));
+                let space = r.width() - u(250.0) - if stacked { 0.0 } else { u(if configurable { 330.0 } else { 230.0 }) };
+                if space > u(30.0) {
+                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, space);
+                }
+                if stacked { r = r.translate(egui::vec2(0.0, u(32.0))); }
+                let scale = (r.width() / u(if configurable { 304.0 } else { 204.0 })).min(1.0);
+                if configurable {
+                    let open = self.powers.configure == Some(*id);
+                    let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(304.0) * scale, r.center().y - u(13.0)), egui::vec2(u(88.0) * scale, u(26.0)));
                     let resp = ui.interact(b, ui.id().with(("power-set", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.painter().rect(b, CornerRadius::same(6), if resp.hovered() { BG_HOVER() } else { Color32::TRANSPARENT }, Stroke::new(1.0, BORDER_DEFAULT()), egui::StrokeKind::Inside);
-                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, if open { "Close" } else { "Settings" }, FontId::proportional(z(12.5)), PRIMARY_TEXT());
+                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, if open { "Close" } else { "Configure" }, FontId::proportional(z(12.5)), PRIMARY_TEXT());
                     if resp.clicked() {
-                        if *id == "rancher" {
-                            self.settings_section = "Rancher";
-                        } else if *id == "netlab" {
-                            self.settings_section = "Helpers";
-                        } else if *id == "proxmox" {
-                            self.proxmox.setup = !open;
-                        } else {
-                            self.settings_section = "Special monitoring";
-                        }
+                        self.powers.configure = (!open).then_some(*id);
+                        self.powers.reveal_config = !open;
                     }
                 }
-                let mut x = r.right() - u(204.0);
+                let mut x = r.right() - u(204.0) * scale;
                 for (c, t) in [(Choice::Auto, "Auto"), (Choice::On, "On"), (Choice::Off, "Off")] {
-                    let b = egui::Rect::from_min_size(egui::pos2(x, r.center().y - u(13.0)), egui::vec2(u(66.0), u(26.0)));
+                    let b = egui::Rect::from_min_size(egui::pos2(x, r.center().y - u(13.0)), egui::vec2(u(66.0) * scale, u(26.0)));
                     let resp = ui.interact(b, ui.id().with(("power", id, t)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let on = choice == c;
                     ui.painter().rect_filled(b, CornerRadius::same(6), if on { PRIMARY() } else if resp.hovered() { BG_HOVER() } else { BG_MUTED() });
@@ -600,27 +641,32 @@ impl KubedogApp {
                     if resp.clicked() {
                         change = Some((id.to_string(), c));
                     }
-                    x += u(69.0);
+                    x += u(69.0) * scale;
                 }
                 // Its settings, under it.
-                if *id == "netlab" && self.netlab.setup {
+                if self.powers.configure == Some(*id) {
+                    if std::mem::take(&mut self.powers.reveal_config) {
+                        ui.scroll_to_rect(row, Some(Align::Min));
+                    }
                     Frame::new().inner_margin(Margin { left: 20, right: 0, top: 4, bottom: 14 }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         ui.set_width(ui.available_width());
-                        self.settings_netlab(ui);
-                    });
-                }
-                if *id == "proxmox" && self.proxmox.setup {
-                    Frame::new().inner_margin(Margin { left: 20, right: 0, top: 4, bottom: 14 }).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.set_width(ui.available_width());
-                        self.settings_proxmox(ui);
+                        match *id {
+                            "shell" => self.settings_shell(ui),
+                            "grafana" => self.settings_grafana(ui),
+                            "aqua" => self.settings_aqua(ui),
+                            "elastic" => self.eck_settings(ui),
+                            "rancher" => self.rancher_panel(ui, true),
+                            "netlab" => self.settings_netlab(ui),
+                            "proxmox" => self.settings_proxmox(ui),
+                            _ => {}
+                        }
                     });
                 }
             }
         });
         if let Some((id, c)) = change {
-            let ids: Vec<String> = if id.is_empty() { list.iter().filter(|l| l.0 != "monitoring").map(|l| l.0.to_string()).collect() } else { vec![id] };
+            let ids: Vec<String> = if id.is_empty() { list.iter().map(|(_, row)| row.0).filter(|id| *id != "monitoring").map(str::to_string).collect() } else { vec![id] };
             for id in ids {
                 if id == "rancher" && c == Choice::Off { self.rancher.clear(); }
                 match c {
@@ -653,6 +699,47 @@ impl KubedogApp {
     }
 }
 
+type SettingsRow = (&'static str, &'static str, String);
+
+fn settings_rows(by_name: bool) -> &'static [(usize, SettingsRow)] {
+    // All labels and group memberships are static. Only the switches change.
+    static ORDERS: [std::sync::OnceLock<Vec<(usize, SettingsRow)>>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    ORDERS[by_name as usize].get_or_init(|| build_settings_rows(by_name))
+}
+
+fn build_settings_rows(by_name: bool) -> Vec<(usize, SettingsRow)> {
+    let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, if !o.images.is_empty() { o.images.to_string() } else { o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" } }))).collect());
+    let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
+    // Security's tabs (Images, Policies) sit under it, indented.
+    let mut list = secpage::tabs_under_security(list);
+    // Monitoring is one superpower with the switches of its tabs under it: Alerts and Prometheus, and the Nodes of a Grafana.
+    if let (Some(g), Some(p)) = (list.iter().position(|l| l.0 == "grafana"), list.iter().position(|l| l.0 == "prom")) {
+        let g = list.remove(g);
+        let p = list.iter().position(|l| l.0 == "prom").unwrap_or(p);
+        list.insert(p + 1, g);
+        list.insert(p, ("monitoring", "Monitoring", String::new()));
+    }
+
+    // Move each page as a unit so the tab switches stay under their parent.
+    let mut pages: Vec<(usize, String, Vec<SettingsRow>)> = Vec::new();
+    for row in list {
+        let id = row.0;
+        let child = is_tab(id) || secpage::is_tab(id) || network::SWITCHES[1..].contains(&id)
+            || matches!(id, "prom" | "grafana");
+        if let Some(page) = pages.last_mut().filter(|_| child) {
+            page.2.push(row);
+        } else {
+            let name = if id == network::SWITCHES[0] { network::NAME } else { row.1 };
+            pages.push((power_menu::power_category(id), name.to_lowercase(), vec![row]));
+        }
+    }
+    pages.sort_by(|a, b| {
+        let kind = if by_name { std::cmp::Ordering::Equal } else { a.0.cmp(&b.0) };
+        kind.then_with(|| a.1.cmp(&b.1))
+    });
+    pages.into_iter().flat_map(|(kind, _, rows)| rows.into_iter().map(move |row| (kind, row))).collect()
+}
+
 /// Reading one address of the API, as it is.
 pub(super) fn raw_args(ctx: &str, path: &str) -> Vec<String> {
     ["--context", ctx, "get", "--raw", path, &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect()
@@ -661,6 +748,28 @@ pub(super) fn raw_args(ctx: &str, path: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_sort_preserves_switches_and_tabs() {
+        for by_name in [true, false] {
+            let rows = settings_rows(by_name);
+            let ids: Vec<_> = rows.iter().map(|(_, row)| row.0).collect();
+            assert_eq!(ids.len(), OWN.len() + OPS.len() + 1);
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+            let pos = |id: &str| ids.iter().position(|v| *v == id).unwrap();
+            for &(child, parent) in TAB_OF {
+                assert_eq!(pos(child), pos(parent) + 1);
+            }
+            assert_eq!(&ids[pos("monitoring")..][..3], &["monitoring", "prom", "grafana"]);
+            assert_eq!(&ids[pos("netlab")..][..3], &network::SWITCHES);
+            assert_eq!(pos("aqua"), pos("security") + 1);
+            assert_eq!(pos("elastic") < pos("incident"), by_name);
+            if !by_name {
+                assert!(rows.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+                assert_eq!(power_menu::GROUPS_MENU[rows[pos("elastic")].0], "Databases");
+            }
+        }
+    }
 
     #[test]
     fn names_are_unique() {

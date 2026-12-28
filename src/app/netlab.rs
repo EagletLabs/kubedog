@@ -68,8 +68,6 @@ pub(super) struct NetLab {
     pub tries: nettry::Tries,
     pub traces: ovntrace::Traces,
     pub packets: packets::Packets,
-    /// Its settings are open.
-    pub setup: bool,
     /// What the overview was made of, kept a moment: it goes over every service.
     over: HashMap<String, (Instant, Over)>,
 }

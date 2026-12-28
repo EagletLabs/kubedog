@@ -127,7 +127,7 @@ pub(super) fn day_of(rows: &[DayRow], kind: Kind, ns: &str, workload: &str, cont
 pub(super) fn no_day_words(state: &DayState) -> &'static str {
     match state {
         DayState::Off => "Nodes (Grafana) is switched off in Settings > Superpowers",
-        DayState::NoGrafana => "set up a Grafana that reads this cluster's Prometheus in Settings > Special monitoring",
+        DayState::NoGrafana => "set up a Grafana that reads this cluster's Prometheus in Settings > Superpowers > Nodes (Grafana)",
         DayState::NotLoggedIn => "log in to this cluster's Grafana",
         DayState::Reading => "reading the past day from Prometheus…",
         DayState::Failed(_) => "Prometheus couldn't be asked",

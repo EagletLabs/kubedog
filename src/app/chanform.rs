@@ -1010,7 +1010,7 @@ impl KubedogApp {
                     if r.inner {
                         d.extra.insert(X_SHARED_CA.to_string(), "yes".to_string());
                     }
-                    r.response.on_hover_text("The shared certificate authorities of Settings > Special monitoring, for a server of your own signed by an authority of your own. For a web address only those are then trusted; for mail they're added to this computer's own.");
+                    r.response.on_hover_text("The shared certificate authorities of Settings > Superpowers > Shared certificates, for a server of your own signed by an authority of your own. For a web address only those are then trusted; for mail they're added to this computer's own.");
                 });
             }
             row(ui, "Sends", |ui| {

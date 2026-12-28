@@ -50,7 +50,7 @@ impl Prefs {
             .unwrap_or(default);
         if ns.is_empty() || ns.len() > 63 || ns.starts_with('-') || ns.ends_with('-')
             || !ns.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
-            return Err("Choose a valid namespace in Settings → Helpers.".into());
+            return Err("Choose a valid namespace in Settings → Superpowers → Health (Network Lab).".into());
         }
         Ok(ns.to_owned())
     }
@@ -165,7 +165,7 @@ fn strs(l: &[&str]) -> Vec<String> {
 pub(super) fn waiting_problem(reason:&str)->Option<&'static str>{
     match reason {
         "ErrImagePull"|"ImagePullBackOff"=>Some("Cannot pull the helper image. Check the registry, tag and pull permissions."),
-        "InvalidImageName"=>Some("Invalid helper image. Check Settings > Helpers."),
+        "InvalidImageName"=>Some("Invalid helper image. Check Settings > Superpowers > Health (Network Lab)."),
         "CreateContainerConfigError"|"CreateContainerError"=>Some("Cannot start the helper. Check the namespace policy and image configuration."),
         _=>None,
     }
@@ -198,8 +198,8 @@ pub(super) fn with_pod(k:&Kubectl,ctx:&str,ns:&str,name:&str,manifest:&Value,run
     let r = wait_for_tools(k,ctx,ns,name).and_then(|_|run());
     let gone = k.run(&strs(&["--context", ctx, "-n", ns, "delete", "pod", name, "--wait=false", "--ignore-not-found"]));
     match (r, gone) {
-        (Err(e), Err(_)) => Err(format!("{e} Cleanup failed. Check Settings > Helpers.")),
-        (Ok(_), Err(_)) => Err("The command completed but cleanup failed. Check Settings > Helpers.".into()),
+        (Err(e), Err(_)) => Err(format!("{e} Cleanup failed. Check Settings > Superpowers > Health (Network Lab).")),
+        (Ok(_), Err(_)) => Err("The command completed but cleanup failed. Check Settings > Superpowers > Health (Network Lab).".into()),
         (result, Ok(_)) => result,
     }
 }
@@ -267,7 +267,7 @@ fn check_dns(k:&Kubectl,ctx:&str,ns:&str,image:&str,openshift:bool,target:Option
     args.extend(strs(&["kubernetes.default","A","kubernetes.default","AAAA"]));
     let answer=run_in_pod(k,ctx,ns,&name,&pod,&args,15).map_err(|e|{
         if is_refusal(&e){"Access denied. Check permission to create, read, exec into and remove helper pods.".to_owned()}
-        else if e.contains("Cleanup failed") || e.contains("cleanup failed"){"Helper cleanup failed. Check Settings > Helpers.".to_owned()}
+        else if e.contains("Cleanup failed") || e.contains("cleanup failed"){"Helper cleanup failed. Check Settings > Superpowers > Health (Network Lab).".to_owned()}
         else if e.starts_with("Cannot pull") || e.starts_with("Invalid helper") || e.starts_with("Cannot start the helper"){e}
         else{"Could not run dig. Check the image, scheduling and access to cluster DNS.".to_owned()}
     })?;
@@ -312,8 +312,8 @@ impl KubedogApp {
         }
         if self.is_openshift(ctx) {
             return match self.answer(&format!("nettools|{ctx}")) {
-                Some(Ok(v)) => check_full(v.as_str().unwrap_or("")).map_err(|_| "The cluster's own tools image isn't known: fill in an image in Settings > Helpers.".into()),
-                Some(Err(_)) => Err("The cluster's own tools image can't be read: fill in an image in Settings > Helpers.".into()),
+                Some(Ok(v)) => check_full(v.as_str().unwrap_or("")).map_err(|_| "The cluster's own tools image isn't known: fill in an image in Settings > Superpowers > Health (Network Lab).".into()),
+                Some(Err(_)) => Err("The cluster's own tools image can't be read: fill in an image in Settings > Superpowers > Health (Network Lab).".into()),
                 None => Err("Still looking for the cluster's own tools image.".into()),
             };
         }
@@ -323,7 +323,7 @@ impl KubedogApp {
     /// Why a helper can't be used here, or the image it would run.
     pub(super) fn helper_ready(&self, ctx: &str) -> Result<String, String> {
         if !self.helpers_on(ctx) {
-            return Err("Helpers are off for this cluster: switch them on in Settings > Helpers.".into());
+            return Err("Helpers are off for this cluster: switch them on in Settings > Superpowers > Health (Network Lab).".into());
         }
         self.helper_image(ctx)
     }
@@ -383,7 +383,7 @@ impl KubedogApp {
         go
     }
 
-    /// Settings > Helpers.
+    /// Settings > Superpowers > Health (Network Lab).
     pub(super) fn settings_netlab(&mut self, ui: &mut Ui) {
         settings::title(ui, "Helpers", "Temporary diagnostic tools for selected clusters. Each run requires confirmation.");
         if let Some(go)=self.leftovers(ui){self.go_to(go);return}

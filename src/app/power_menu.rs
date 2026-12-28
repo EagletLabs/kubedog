@@ -5,6 +5,7 @@ use super::*;
 #[serde(default)]
 pub(super) struct Layout {
     switches: HashMap<String, String>,
+    pub(super) powers_by_name: bool,
     favorites: Vec<(String, String)>,
     expanded: HashSet<String>,
     session: Option<Session>,
@@ -61,6 +62,7 @@ impl KubedogApp {
             .entry(self.layout_key.clone())
             .or_insert_with(|| Layout {
                 switches: self.prefs.powers.clone(),
+                powers_by_name: self.prefs.powers_by_name,
                 favorites: self.prefs.fav_pages.clone(),
                 ..Default::default()
             });
@@ -156,7 +158,7 @@ impl KubedogApp {
     }
 }
 
-const GROUPS_MENU: &[&str] = &[
+pub(super) const GROUPS_MENU: &[&str] = &[
     "Essentials",
     "Databases",
     "Storage",
@@ -173,13 +175,17 @@ const GROUPS_MENU: &[&str] = &[
 ];
 
 fn category(v: View) -> usize {
-    match powers::power_of(v).unwrap_or("") {
+    power_category(powers::power_of(v).unwrap_or(""))
+}
+
+pub(super) fn power_category(id: &str) -> usize {
+    match id {
         "postgres" | "elastic" | "datastores" | "redis" | "mongodb" => 1,
         "silo" | "ceph" | "longhorn" | "trident" | "linstor" | "snapshots" | "backups" => 2,
         "vllm" | "inference" | "kserve" | "inferencepools" | "kuberay" | "lws" => 3,
         "gpu" | "accelerators" => 4,
         "netservices" | "serviceplane" => 5,
-        "prom" | "grafana" | "telemetry" | "elasticstack" => 6,
+        "monitoring" | "prom" | "grafana" | "telemetry" | "elasticstack" => 6,
         "vault" | "certs" | "dex" | "keycloak" | "runtimepolicy" | "secrets" => 7,
         "argo" | "flux" | "rollouts" | "flagger" | "tekton" | "releases" | "deliverytools" => 8,
         "pulsar" | "kafka" | "rabbitmq" => 9,
@@ -546,6 +552,7 @@ mod tests {
     #[test]
     fn separate_clusters_and_combinations_round_trip() {
         let mut a = app();
+        a.prefs.layouts.get_mut(&a.layout_key).unwrap().powers_by_name = true;
         a.switches_mut().insert("dex".into(), "off".into());
         a.favorites_mut().push(("Silo".into(), "S3 storage".into()));
         a.view = View::Silo;
@@ -560,6 +567,7 @@ mod tests {
         assert!(a.record_layout(&s));
         a.active.push("web".into());
         a.switch_layout();
+        assert!(!a.layout().unwrap().powers_by_name);
         assert!(!a.power_off("dex") && a.search.is_empty() && a.favorites().is_empty());
         a.switches_mut().insert("vault".into(), "on".into());
         a.active.reverse();
@@ -577,6 +585,7 @@ mod tests {
         let mut b = app();
         b.prefs = prefs_from_json(&json);
         assert!(b.restore_layout());
+        assert!(b.layout().unwrap().powers_by_name);
         assert_eq!(b.view, View::Silo);
         assert_eq!(b.ns_filter.as_deref(), Some("objects"));
         assert!(b.power_off("dex") && b.collapsed.contains("Workloads"));

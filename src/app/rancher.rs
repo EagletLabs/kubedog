@@ -179,7 +179,7 @@ impl Connection {
 impl KubedogApp {
     pub(super) fn rancher_panel(&mut self, ui: &mut Ui, settings: bool) {
         if settings {
-            settings::title(ui,"Rancher","Connect directly when the Rancher server or agent pods are hidden. Only the HTTPS address is saved.");
+            said(ui, "Connect directly when Rancher pods are hidden. Only the HTTPS address is saved.", TEXT_MUTED());
         }
         if self.power_off("rancher") {
             said(
@@ -216,8 +216,7 @@ impl KubedogApp {
                     false,
                     false,
                 ) {
-                    self.settings_section = "Rancher";
-                    self.set_view(View::Settings);
+                    self.open_power_settings("rancher");
                 }
                 continue;
             }

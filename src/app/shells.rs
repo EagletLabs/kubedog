@@ -968,7 +968,7 @@ impl KubedogApp {
         }
     }
 
-    /// Settings > Terminal: which shell the Shell opens, where there's a choice.
+    /// Settings > Superpowers > Shell: which shell the Shell opens, where there's a choice.
     pub(super) fn settings_shell(&mut self, ui: &mut Ui) {
         let kinds = self.shell_kinds();
         if kinds.len() < 2 {

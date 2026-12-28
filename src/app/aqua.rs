@@ -935,7 +935,7 @@ impl KubedogApp {
         let mut setup = false;
         self.page_scroll().id_salt("aqua").show(ui, |ui| {
             if set.is_empty() {
-                face::show(ui, &Face { tone: Tone::Muted, head: "No Aqua console is set up for this cluster".into(), sub: "set one up in Settings > Special monitoring, with its address and a user name".into(), notes: vec![], pills: vec![], facts: vec![] }, Side::None);
+                face::show(ui, &Face { tone: Tone::Muted, head: "No Aqua console is set up for this cluster".into(), sub: "set one up in Settings > Superpowers > Aqua Security, with its address and a user name".into(), notes: vec![], pills: vec![], facts: vec![] }, Side::None);
                 ui.add_space(8.0);
                 setup = button(ui, "Set it up", true, false);
                 return;
@@ -962,8 +962,7 @@ impl KubedogApp {
         if setup {
             self.aqua.open = self.active.first().cloned();
             self.aqua.jump = true;
-            self.settings_section = "Special monitoring";
-            self.set_view(View::Settings);
+            self.open_power_settings("aqua");
         }
         // A click on a namespace picks it; a click on an image opens its vulnerabilities.
         if let Some(Go::Object(s)) = go {
@@ -981,8 +980,7 @@ impl KubedogApp {
     fn aqua_open_settings(&mut self, ctx: &str) {
         self.aqua.open = Some(ctx.to_string());
         self.aqua.jump = true;
-        self.settings_section = "Special monitoring";
-        self.set_view(View::Settings);
+        self.open_power_settings("aqua");
     }
 
     /// One cluster: the login, or its images with Aqua's verdicts.
@@ -1204,9 +1202,8 @@ impl KubedogApp {
 
     // ---------- settings ----------
 
-    /// Aqua's part of Settings > Special monitoring.
+    /// Aqua's part of Settings > Superpowers > Aqua Security.
     pub(super) fn settings_aqua(&mut self, ui: &mut Ui) {
-        ui.add_space(18.0);
         card(ui, |ui| {
             pg::panel(ui, "Aqua Security", "which images run in each namespace, and their vulnerabilities");
             let para = |ui: &mut Ui, t: &str| {
@@ -1372,11 +1369,11 @@ impl KubedogApp {
     }
 }
 
-/// A line with the way to Settings > Special monitoring; whether it was clicked.
+/// A line with the way to Settings > Superpowers > Aqua Security; whether it was clicked.
 fn settings_link(ui: &mut Ui, words: &str) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(words).size(z(12.5)).color(TEXT_SUBTLE()));
-        ui.link(RichText::new("Settings > Special monitoring").size(z(12.5))).clicked()
+        ui.link(RichText::new("Settings > Superpowers > Aqua Security").size(z(12.5))).clicked()
     })
     .inner
 }

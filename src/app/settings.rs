@@ -5,15 +5,11 @@
 use super::*;
 
 /// Section names, in the order they're listed.
-pub(super) const SECTIONS: [(&str, &str); 14] = [
+pub(super) const SECTIONS: [(&str, &str); 10] = [
     ("General", "⚙"),
     ("Clusters", "◆"),
     ("Sidebar", "☰"),
     ("Superpowers", "⚡"),
-    ("Elasticsearch", "◆"),
-    ("Rancher", "◆"),
-    ("Helpers", "⚙"),
-    ("Special monitoring", "◎"),
     ("AI", "✨"),
     ("Terminal", ">_"),
     ("Logs", "≡"),
@@ -91,11 +87,7 @@ impl KubedogApp {
                 match self.settings_section {
                     "Clusters" => self.settings_clusters(ui),
                     "Sidebar" => self.settings_sidebar(ui),
-                    "Elasticsearch" => self.eck_settings(ui),
-                    "Rancher" => self.rancher_panel(ui, true),
-                    "Helpers" => self.settings_netlab(ui),
                     "Superpowers" => self.settings_powers(ui),
-                    "Special monitoring" => self.settings_monitoring(ui),
                     "AI" => self.settings_ai(ui),
                     "Terminal" => self.settings_terminal(ui),
                     "Logs" => self.settings_logs(ui),
@@ -509,7 +501,6 @@ impl KubedogApp {
             });
             hint(ui, "For the terminal at the bottom, the Shell page and shells side by side. A− and A+ on each of them change the same size.");
         });
-        self.settings_shell(ui);
     }
 
     fn settings_logs(&mut self, ui: &mut Ui) {

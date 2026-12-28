@@ -70,9 +70,9 @@ The gear in the upper-right corner opens **Settings** from any view. Click it ag
 
 For additional diagnostics, install `helm` for Helm, `kubectl cnpg` for live Postgres status and `curl` for Elasticsearch and Pulsar.
 
-If Kubedog cannot find the ECK operator licence, enter its namespace under **Settings → Elasticsearch** and click **Save**. Use **Test connection** to check it again.
+If Kubedog cannot find the ECK operator licence, enter its namespace under **Settings → Superpowers → Elasticsearch → Configure** and click **Save**. Use **Test connection** to check it again.
 
-If Rancher is outside the cluster, enter the HTTPS address in **Settings → Rancher** for that cluster. Connect with a local account or a bearer token.
+If Rancher is outside the cluster, enter the HTTPS address in **Settings → Superpowers → Rancher → Configure** for that cluster. Connect with a local account or a bearer token.
 
 ## Why Kubedog
 
@@ -122,7 +122,7 @@ Enable **Settings → About → Air-gapped** to disable automatic GitHub update 
 
 In air-gapped mode, the AI Agent pauses reporting channels other than Slack, Mattermost and email. If you enable AI, choose a model reachable inside your network.
 
-Optional in-cluster diagnostics need a helper image. Each release includes Linux AMD64 and ARM64 helper archives for mirroring. Configure your mirror under **Settings → Helpers**.
+Optional in-cluster diagnostics need a helper image. Each release includes Linux AMD64 and ARM64 helper archives for mirroring. Configure your mirror under **Settings → Superpowers → Health (Network Lab) → Configure**.
 
 ## Check a download
 

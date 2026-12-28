@@ -128,7 +128,7 @@ impl Wsl {
         }
         let kubectl = get("KD_kubectl=");
         if kubectl.is_empty() {
-            return Err(format!("kubectl isn't installed in {linux}. Install it there, or switch this off in Settings > Terminal."));
+            return Err(format!("kubectl isn't installed in {linux}. Install it there, or switch this off in Settings > Superpowers > Shell."));
         }
         let own = get("KD_KUBECONFIG=");
         let kubeconfig: Vec<String> = if own.is_empty() { vec![format!("{}/.kube/config", home.trim_end_matches('/'))] } else { own.split(':').filter(|p| !p.is_empty()).map(String::from).collect() };

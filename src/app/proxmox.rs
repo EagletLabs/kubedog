@@ -439,8 +439,6 @@ pub(super) struct Proxmox {
     tab: usize,
     which: usize,
     bad_only: bool,
-    /// Settings, under Superpowers: shown or not.
-    pub setup: bool,
     edit: Vec<Conf>,
     typed: HashMap<usize, String>,
     ca: HashMap<usize, super::grafana::Conf>,
@@ -601,9 +599,7 @@ impl KubedogApp {
                 said(ui, "Kubedog then shows your hosts, machines and storage, which Kubernetes node runs where, and what goes when a host goes. It only reads.", TEXT_MUTED());
                 ui.add_space(6.0);
                 if button(ui, "Set it up", true, false) {
-                    self.settings_section = "Superpowers";
-                    self.proxmox.setup = true;
-                    self.navigate(View::Settings, None);
+                    self.open_power_settings("proxmox");
                 }
             });
             return;
