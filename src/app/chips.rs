@@ -460,7 +460,7 @@ impl KubedogApp {
         values_of(rows.into_iter(), f)
     }
 
-    /// The Filter box at the top, with its chips in front of it and keys and values offered under it. Returns the
+    /// The Filter box at the top, with its chips on the right and keys and values offered under it. Returns the
     /// box, and whether something is offered under it.
     pub(super) fn chip_filter(&mut self, ui: &mut Ui) -> (egui::Response, bool) {
         let (keys, applies) = self.chip_keys();
@@ -472,35 +472,9 @@ impl KubedogApp {
             b.text = t;
             b.keys_of = keys_id;
         }
-        // As many chips as there's room for in the top bar (the box, the count and the buttons on the right keep
-        // theirs); the others behind a "+N", whose click puts them back in the box to be read and changed there.
-        let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
+        // Keep the box and + in place as filters are added and removed.
         let reserved = u(if applies { 160.0 } else { 124.0 });
-        let room = ui.available_width() - u(170.0) - reserved;
-        let fit = fit_chips(&widths, room, u(44.0));
-        let mut drop: Option<usize> = None;
-        for (i, c) in b.chips.iter().enumerate().take(fit) {
-            if chip_pill(ui, c, applies) {
-                drop = Some(i);
-            }
-        }
-        if fit < b.chips.len() {
-            let hidden: Vec<String> = b.chips[fit..].iter().map(Chip::text).collect();
-            let more = ui
-                .add(egui::Button::new(RichText::new(format!("+{}", hidden.len())).size(z(12.5)).color(PRIMARY_TEXT())).fill(PRIMARY_TEXT().gamma_multiply(0.13)).corner_radius(CornerRadius::same(10)))
-                .on_hover_text(format!("{}\n\nClick to put these in the box", hidden.join("\n")));
-            if more.clicked() {
-                let words = std::mem::take(&mut b.text);
-                b.text = format!("{} {}", hidden.join(" "), words).trim_end().to_string();
-                b.chips.truncate(fit);
-            }
-        }
-        if let Some(i) = drop {
-            b.chips.remove(i);
-        }
-        let width = if b.chips.is_empty() { 292.0 } else if fit < b.chips.len() { 170.0 } else { (room + u(170.0) - widths.iter().sum::<f32>()).clamp(170.0, 220.0) };
-        // A small window: the box gives way, so the buttons on the right stay clear of it.
-        let width = width.min((ui.available_width() - reserved).max(110.0));
+        let width = u(292.0).min((ui.available_width() - reserved - u(44.0)).max(110.0));
         let empty_before = b.text.is_empty();
         let hint = if b.chips.is_empty() { "Filter, or namespace: status: label:…" } else { "More…" };
         let r = filter_styled(ui, &mut b.text, hint, width, 6, None);
@@ -537,6 +511,30 @@ impl KubedogApp {
                 ui.separator();
                 if dropdown::row(ui, "Clear all filters", dropdown::End::Plain).0 {b.text.clear();b.chips.clear();b.exclude=false;ui.close();}
             }).response.on_hover_text("Add filter");
+        }
+        // Use the space after the controls, keeping room for the count and link toggle.
+        let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
+        let room = ui.available_width() - u(124.0);
+        let fit = fit_chips(&widths, room, u(44.0));
+        let mut drop: Option<usize> = None;
+        for (i, c) in b.chips.iter().enumerate().take(fit) {
+            if chip_pill(ui, c, applies) {
+                drop = Some(i);
+            }
+        }
+        if fit < b.chips.len() {
+            let hidden: Vec<String> = b.chips[fit..].iter().map(Chip::text).collect();
+            let more = ui
+                .add(egui::Button::new(RichText::new(format!("+{}", hidden.len())).size(z(12.5)).color(PRIMARY_TEXT())).fill(PRIMARY_TEXT().gamma_multiply(0.13)).corner_radius(CornerRadius::same(10)))
+                .on_hover_text(format!("{}\n\nClick to put these in the box", hidden.join("\n")));
+            if more.clicked() {
+                let words = std::mem::take(&mut b.text);
+                b.text = format!("{} {}", hidden.join(" "), words).trim_end().to_string();
+                b.chips.truncate(fit);
+            }
+        }
+        if let Some(i) = drop {
+            b.chips.remove(i);
         }
         if refocus{
             r.request_focus();
@@ -615,7 +613,7 @@ impl KubedogApp {
     }
 }
 
-/// A chip in front of the Filter box: its key and value, and an x that takes it away (returns true then). Where
+/// A chip after the Filter box: its key and value, and an x that takes it away (returns true then). Where
 /// chips don't filter (pages that aren't lists of objects) it's faint, and its tip says so.
 fn chip_pill(ui: &mut Ui, c: &Chip, applies: bool) -> bool {
     let col = if !applies {

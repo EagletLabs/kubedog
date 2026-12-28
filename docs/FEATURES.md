@@ -158,7 +158,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
     with it, or press Enter). A click in the box opens **Recent filters**. Pick a row to reuse it or click its × to forget it.
     Filters stay on this computer and aren't in the settings file.
-  - **Chips in the Filter box:** on the lists of objects, `key:value` words become chips in front of the box, each
+  - **Chips in the Filter box:** on the lists of objects, `key:value` words become chips to the right of the **+** button, each
     with an x: `namespace:shop` (or `ns:`), `name:web`, `status:crash`, `node:node-1`, `label:app=web` (or
     `label:app`), `cluster:shop`, and any column of the list by its name with dashes (`restarts:>3`, `age:>1d`,
     `age:<1h`, `last-restart:<10m`, `pod-ip:10.0`, `ready:0/1`; on Events `kind:Pod`). A namespace and a node are
