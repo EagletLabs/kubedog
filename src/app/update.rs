@@ -66,15 +66,16 @@ pub(super) fn brew_steps(line: &str) -> Vec<Vec<String>> {
     vec![vec!["update".into()], upgrade]
 }
 
-// A bare formula name is ambiguous when both taps are installed. Never use receipt
-// text as a command argument: only select between the two known package names.
-fn formula_upgrade(receipt: &str) -> &'static str {
-    let v = serde_json::from_str::<Value>(receipt).unwrap_or_default();
-    match v["source"]["tap"].as_str() {
-        Some("pezzking/tap") => "brew upgrade pezzking/tap/kubedog",
-        Some("eagletlabs/tap") => "brew upgrade eagletlabs/tap/kubedog",
-        _ => "brew upgrade kubedog",
+// A bare name is ambiguous when several taps publish Kubedog. Accept only a
+// GitHub owner and the literal /tap from the installed formula's receipt.
+fn installed_formula(receipt: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(receipt).ok()?;
+    let owner = v["source"]["tap"].as_str()?.strip_suffix("/tap")?;
+    if owner.is_empty() || owner.len() > 39 || owner.starts_with('-') || owner.ends_with('-')
+        || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
     }
+    Some(format!("{owner}/tap/kubedog"))
 }
 
 /// The end of a long text, from the start of a line.
@@ -528,14 +529,16 @@ impl KubedogApp {
                 }
                 ctx.request_repaint();
             };
-            let line = if line == "brew upgrade kubedog" {
+            let mut steps = brew_steps(line);
+            if line == "brew upgrade kubedog" {
                 let receipt = std::env::current_exe().ok()
                     .and_then(|exe| std::fs::canonicalize(exe).ok())
                     .and_then(|exe| Some(exe.parent()?.parent()?.join("INSTALL_RECEIPT.json")))
                     .and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
-                formula_upgrade(&receipt)
-            } else { line };
-            let steps = brew_steps(line);
+                if let Some(name) = installed_formula(&receipt) {
+                    steps[1][1] = name;
+                }
+            }
             let last = steps.len() - 1;
             let mut ok = true;
             for (i, args) in steps.into_iter().enumerate() {
@@ -803,12 +806,15 @@ mod tests {
 
     #[test]
     fn upgrades_the_installed_formula_when_both_taps_are_present() {
-        for tap in ["pezzking/tap", "eagletlabs/tap"] {
+        for tap in ["shop/tap", "web-1/tap"] {
             let receipt = serde_json::json!({"source": {"tap": tap}});
-            assert_eq!(brew_steps(formula_upgrade(&receipt.to_string()))[1][1], format!("{tap}/kubedog"));
+            assert_eq!(installed_formula(&receipt.to_string()), Some(format!("{tap}/kubedog")));
         }
-        assert_eq!(formula_upgrade(""), "brew upgrade kubedog");
-        assert_eq!(formula_upgrade(r#"{"source":{"tap":"other/tap"}} "#), "brew upgrade kubedog");
+        assert_eq!(installed_formula(""), None);
+        for tap in ["", "/tap", "homebrew/core", "--force/tap", "../tap", "shop extra/tap", "shop/tap/x/tap"] {
+            let receipt = serde_json::json!({"source": {"tap": tap}});
+            assert_eq!(installed_formula(&receipt.to_string()), None);
+        }
     }
 
     #[test]
