@@ -3240,6 +3240,7 @@ pub(crate) struct Prefs {
     update_tried: i64,
     /// Tries in a row that got no answer.
     update_fails: u32,
+    github_prompt_hidden: bool,
     /// Kubedog itself asks the internet for nothing.
     airgapped: bool,
     /// kubectl, as Kubedog starts it, keeps no cache on this computer.
@@ -3434,6 +3435,7 @@ impl Default for Prefs {
             update_skip: String::new(),
             update_tried: 0,
             update_fails: 0,
+            github_prompt_hidden: false,
             airgapped: false,
             kubectl_no_cache: false,
             live_lists: true,
@@ -3530,6 +3532,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         update_skip: v["update_skip"].as_str().unwrap_or("").to_string(),
         update_tried: v["update_tried"].as_i64().unwrap_or(0),
         update_fails: v["update_fails"].as_u64().unwrap_or(0).min(1000) as u32,
+        github_prompt_hidden: v["github_prompt_hidden"].as_bool().unwrap_or(false),
         airgapped: v["airgapped"].as_bool().unwrap_or(false),
         kubectl_no_cache: v["kubectl_no_cache"].as_bool().unwrap_or(false),
         live_lists: v["live_lists"].as_bool().unwrap_or(true),
@@ -3700,6 +3703,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "update_skip": p.update_skip,
         "update_tried": p.update_tried,
         "update_fails": p.update_fails,
+        "github_prompt_hidden": p.github_prompt_hidden,
         "airgapped": p.airgapped,
         "kubectl_no_cache": p.kubectl_no_cache,
         "live_lists": p.live_lists,
@@ -5153,6 +5157,21 @@ impl KubedogApp {
                     self.rights_again();
                     self.refresh_current(true);
                 }
+            }
+        }
+        // Leave the first row to navigation and filtering in narrow windows.
+        let min_room = if self.connected { 900.0 } else { 500.0 };
+        if !self.prefs.github_prompt_hidden && tools.available_width() >= u(min_room) && !self.airgapped() {
+            let gold = WARNING();
+            let star = egui::Button::new(RichText::new("★  Star us on GitHub").size(z(13.0)).color(gold))
+                .min_size(egui::vec2(u(154.0), u(28.0)))
+                .corner_radius(CornerRadius::same(18))
+                .fill(gold.gamma_multiply(0.08))
+                .stroke(Stroke::new(1.0, gold.gamma_multiply(0.45)));
+            if tools.add(star).on_hover_text("Open Kubedog on GitHub and hide this button").clicked() {
+                tools.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/pezzking/kubedog"));
+                self.prefs.github_prompt_hidden = true;
+                self.save();
             }
         }
         self.navigation_rect = tools.min_rect();
@@ -9863,6 +9882,9 @@ mod tests {
     fn prefs_round_trip_and_old_files() {
         use super::*;
         let mut p = Prefs::default();
+        assert!(!prefs_from_json(&serde_json::json!({})).github_prompt_hidden);
+        p.github_prompt_hidden = true;
+        assert!(prefs_from_json(&prefs_to_json(&p)).github_prompt_hidden);
         p.startup = "reconnect".into();
         p.first_page = "events".into();
         p.refresh_secs = 30;
