@@ -9,7 +9,7 @@ const LATEST: &str = "https://api.github.com/repositories/1471356684/releases/la
 /// The releases before it, asked for only on a click (for their notes).
 const RELEASES: &str = "https://api.github.com/repositories/1471356684/releases?per_page=30";
 /// Where the downloads are, opened in the browser on a click.
-const PAGE: &str = "https://github.com/pezzking/kubedog/releases/latest";
+const PAGE: &str = "https://github.com/EagletLabs/kubedog/releases/latest";
 const DAY: i64 = 24 * 3600;
 /// After an answer, the next look comes this long later: a release is told the same morning or afternoon.
 const OFTEN: i64 = 4 * 3600;

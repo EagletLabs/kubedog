@@ -34,7 +34,7 @@ fn run_gh(mut cmd: Command, clicked: bool) -> bool {
             "--silent",
             "--method",
             if clicked { "PUT" } else { "GET" },
-            "user/starred/pezzking/kubedog",
+            "user/starred/EagletLabs/kubedog",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -71,7 +71,7 @@ impl KubedogApp {
         } else if clicked && !self.airgapped() && self.screenshot.is_none() && !self.demo {
             self.github_star = State::Browser;
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(
-                "https://github.com/pezzking/kubedog",
+                "https://github.com/EagletLabs/kubedog",
             ));
         } else {
             self.github_star = State::Ready;
@@ -110,7 +110,7 @@ impl KubedogApp {
             .stroke(Stroke::new(1.0, gold.gamma_multiply(0.45)));
         let response = ui.add(star);
         if !preview && matches!(self.github_star, State::Initial | State::Ready)
-            && response.on_hover_text("Star pezzking/kubedog with your GitHub CLI account, or open GitHub in your browser").clicked()
+            && response.on_hover_text("Star EagletLabs/kubedog with your GitHub CLI account, or open GitHub in your browser").clicked()
         {
             self.github_star = State::Sending;
             self.spawn(|_| Msg::GithubStar { clicked: true, success: request(true) });
@@ -129,7 +129,7 @@ mod tests {
             let mut fake = Command::new("/bin/sh");
             fake.env("GH_TOKEN", "test").env("GITHUB_TOKEN", "test")
                 .args(["-c", r#"test -z "$GH_TOKEN$GITHUB_TOKEN" && test "$GH_PROMPT_DISABLED" = 1 &&
-                    test "$*" = "api --hostname github.com --silent --method $0 user/starred/pezzking/kubedog""#, method]);
+                    test "$*" = "api --hostname github.com --silent --method $0 user/starred/EagletLabs/kubedog""#, method]);
             assert!(run_gh(fake, clicked));
         }
         let mut failed = Command::new("/bin/sh");
@@ -157,7 +157,7 @@ mod tests {
             });
             out.textures_delta.clear();
             assert_eq!(out.platform_output.commands.iter().any(|c| matches!(c,
-                egui::OutputCommand::OpenUrl(url) if url.url == "https://github.com/pezzking/kubedog"
+                egui::OutputCommand::OpenUrl(url) if url.url == "https://github.com/EagletLabs/kubedog"
             )), opens);
             assert!(!app.prefs.github_prompt_hidden);
         }

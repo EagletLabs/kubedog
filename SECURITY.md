@@ -6,7 +6,7 @@ cluster without asking, or be tricked into either, please report it privately.
 ## Reporting a vulnerability
 
 Use GitHub's private reporting: on this repository, **Security > Report a vulnerability**
-(https://github.com/pezzking/kubedog/security/advisories/new). Only the maintainer sees it.
+(https://github.com/EagletLabs/kubedog/security/advisories/new). The report stays private.
 
 Please don't open a public issue for it, and don't include real cluster names, hosts, tokens or secret values in
 the report: made-up ones are enough to show the problem.

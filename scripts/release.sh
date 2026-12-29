@@ -21,7 +21,7 @@
 #              cargo install cargo-zigbuild && cargo install cargo-about --features cli
 set -euo pipefail
 
-GH_REPO="${KUBEDOG_GH_REPO:-pezzking/kubedog}"      # the source and the downloads
+GH_REPO="${KUBEDOG_GH_REPO:-EagletLabs/kubedog}"      # the source and the downloads
 # Keep existing users on their chosen tap. An explicit override publishes only there.
 TAP_REPOS=(EagletLabs/homebrew-tap pezzking/homebrew-tap)
 if [ -n "${KUBEDOG_TAP_REPO:-}" ]; then TAP_REPOS=("$KUBEDOG_TAP_REPO"); fi
@@ -66,7 +66,8 @@ if [ "$BUILD_ONLY" = 0 ] || [ "$NOTARIZE" = 1 ]; then
         || stop "the login for Apple's check ($NOTARY) isn't in the keychain or isn't accepted (see the top of this script)"
 fi
 
-HELPER="ghcr.io/${GH_REPO%/*}/kubedog-helper"
+# The public GHCR package stays with its original owner. Match DEFAULT_IMAGE in nethelp.rs.
+HELPER="ghcr.io/pezzking/kubedog-helper"
 helper_available() {
     local reason
     if reason=$(crane manifest "$HELPER:$V" 2>&1); then

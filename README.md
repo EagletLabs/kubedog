@@ -4,13 +4,13 @@
 
 **A desktop client for Kubernetes on macOS, Windows and Linux.** Find a failing workload, compare logs across pods and check what changed. Kubedog uses your kubeconfig and asks before applying changes to a cluster.
 
-[**Download the latest release**](https://github.com/pezzking/kubedog/releases/latest) · [Interactive tour](https://kubedog.eaglet.nl/#look) · [Install](#install) · [Air-gapped setup](#without-internet-air-gapped) · [All features](docs/FEATURES.md)
+[**Download the latest release**](https://github.com/EagletLabs/kubedog/releases/latest) · [Interactive tour](https://kubedog.eaglet.nl/#look) · [Install](#install) · [Air-gapped setup](#without-internet-air-gapped) · [All features](docs/FEATURES.md)
 
 [![Kubedog showing a failing deployment and its recent warning in a sample cluster](docs/images/overview.png)](https://kubedog.eaglet.nl/#look)
 
 ## Install
 
-Get the app and `SHA256SUMS` from [the latest release](https://github.com/pezzking/kubedog/releases/latest). For live clusters, put `kubectl` or OpenShift’s `oc` on your `PATH`. The Windows installer includes `kubectl`.
+Get the app and `SHA256SUMS` from [the latest release](https://github.com/EagletLabs/kubedog/releases/latest). For live clusters, put `kubectl` or OpenShift’s `oc` on your `PATH`. The Windows installer includes `kubectl`.
 
 | Platform | Download | Installation |
 |---|---|---|
