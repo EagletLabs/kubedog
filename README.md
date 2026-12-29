@@ -4,9 +4,9 @@
 
 **A desktop client for Kubernetes on macOS, Windows and Linux.** Find a failing workload, compare logs across pods and check what changed. Kubedog uses your kubeconfig and asks before applying changes to a cluster.
 
-[**Download the latest release**](https://github.com/pezzking/kubedog/releases/latest) · [Interactive tour](https://pezzking.github.io/kubedog/#look) · [Install](#install) · [Air-gapped setup](#without-internet-air-gapped) · [All features](docs/FEATURES.md)
+[**Download the latest release**](https://github.com/pezzking/kubedog/releases/latest) · [Interactive tour](https://kubedog.eaglet.nl/#look) · [Install](#install) · [Air-gapped setup](#without-internet-air-gapped) · [All features](docs/FEATURES.md)
 
-[![Kubedog showing a failing deployment and its recent warning in a sample cluster](docs/images/overview.png)](https://pezzking.github.io/kubedog/#look)
+[![Kubedog showing a failing deployment and its recent warning in a sample cluster](docs/images/overview.png)](https://kubedog.eaglet.nl/#look)
 
 ## Install
 
@@ -102,7 +102,7 @@ Find searches protected Secret values only after you reveal them. Click the filt
 
 ## Superpowers
 
-Search the [Superpowers catalog](https://pezzking.github.io/kubedog/superpowers/) to find diagnostics for the tools running in your clusters. Choose **Auto**, **On** or **Off** in **Settings → Superpowers**. Start in **Incident Room → Needs a look** to see findings across enabled integrations.
+Search the [Superpowers catalog](https://kubedog.eaglet.nl/superpowers/) to find diagnostics for the tools running in your clusters. Choose **Auto**, **On** or **Off** in **Settings → Superpowers**. Start in **Incident Room → Needs a look** to see findings across enabled integrations.
 
 | Investigate | Examples |
 |---|---|
@@ -112,7 +112,7 @@ Search the [Superpowers catalog](https://pezzking.github.io/kubedog/superpowers/
 | Networking and observability | Cilium, Istio, Prometheus, Grafana |
 | Model serving and GPUs | vLLM, KServe, NVIDIA GPU Operator |
 
-[Browse all features and integrations](docs/FEATURES.md) · [Watch the 50-second tour](https://pezzking.github.io/kubedog/video/kubedog.mp4)
+[Browse all features and integrations](docs/FEATURES.md) · [Watch the 50-second tour](https://kubedog.eaglet.nl/video/kubedog.mp4)
 
 ## Without internet (air-gapped)
 
