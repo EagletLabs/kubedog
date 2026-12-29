@@ -3,10 +3,11 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 
-/// The one address that is asked. Nothing about this computer, its clusters or the version in use goes along.
-const LATEST: &str = "https://api.github.com/repos/pezzking/kubedog/releases/latest";
+// The numeric repository ID survives transfers. Named API routes redirect after a move,
+// and get_json intentionally refuses redirects.
+const LATEST: &str = "https://api.github.com/repositories/1471356684/releases/latest";
 /// The releases before it, asked for only on a click (for their notes).
-const RELEASES: &str = "https://api.github.com/repos/pezzking/kubedog/releases?per_page=30";
+const RELEASES: &str = "https://api.github.com/repositories/1471356684/releases?per_page=30";
 /// Where the downloads are, opened in the browser on a click.
 const PAGE: &str = "https://github.com/pezzking/kubedog/releases/latest";
 const DAY: i64 = 24 * 3600;
@@ -63,6 +64,17 @@ enum BrewState {
 pub(super) fn brew_steps(line: &str) -> Vec<Vec<String>> {
     let upgrade: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
     vec![vec!["update".into()], upgrade]
+}
+
+// A bare formula name is ambiguous when both taps are installed. Never use receipt
+// text as a command argument: only select between the two known package names.
+fn formula_upgrade(receipt: &str) -> &'static str {
+    let v = serde_json::from_str::<Value>(receipt).unwrap_or_default();
+    match v["source"]["tap"].as_str() {
+        Some("pezzking/tap") => "brew upgrade pezzking/tap/kubedog",
+        Some("eagletlabs/tap") => "brew upgrade eagletlabs/tap/kubedog",
+        _ => "brew upgrade kubedog",
+    }
 }
 
 /// The end of a long text, from the start of a line.
@@ -516,6 +528,13 @@ impl KubedogApp {
                 }
                 ctx.request_repaint();
             };
+            let line = if line == "brew upgrade kubedog" {
+                let receipt = std::env::current_exe().ok()
+                    .and_then(|exe| std::fs::canonicalize(exe).ok())
+                    .and_then(|exe| Some(exe.parent()?.parent()?.join("INSTALL_RECEIPT.json")))
+                    .and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+                formula_upgrade(&receipt)
+            } else { line };
             let steps = brew_steps(line);
             let last = steps.len() - 1;
             let mut ok = true;
@@ -781,6 +800,16 @@ fn notes_ui(ui: &mut Ui, notes: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_the_installed_formula_when_both_taps_are_present() {
+        for tap in ["pezzking/tap", "eagletlabs/tap"] {
+            let receipt = serde_json::json!({"source": {"tap": tap}});
+            assert_eq!(brew_steps(formula_upgrade(&receipt.to_string()))[1][1], format!("{tap}/kubedog"));
+        }
+        assert_eq!(formula_upgrade(""), "brew upgrade kubedog");
+        assert_eq!(formula_upgrade(r#"{"source":{"tap":"other/tap"}} "#), "brew upgrade kubedog");
+    }
 
     #[test]
     fn what_homebrew_is_asked() {

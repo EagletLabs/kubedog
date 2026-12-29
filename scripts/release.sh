@@ -22,7 +22,9 @@
 set -euo pipefail
 
 GH_REPO="${KUBEDOG_GH_REPO:-pezzking/kubedog}"      # the source and the downloads
-TAP_REPO="${KUBEDOG_TAP_REPO:-pezzking/homebrew-tap}" # brew install pezzking/tap/kubedog
+# Keep existing users on their chosen tap. An explicit override publishes only there.
+TAP_REPOS=(EagletLabs/homebrew-tap pezzking/homebrew-tap)
+if [ -n "${KUBEDOG_TAP_REPO:-}" ]; then TAP_REPOS=("$KUBEDOG_TAP_REPO"); fi
 GLIBC=2.28                                            # the oldest Linux the builds run on
 KUBECTL_VERSION="${KUBEDOG_KUBECTL_VERSION:-v1.37.2}"  # the kubectl inside the Windows installers; raise it with a release
 CNPG_VERSION="${KUBEDOG_CNPG_VERSION:-1.30.2}"         # the kubectl cnpg plugin (CloudNativePG) inside the Windows installer
@@ -303,7 +305,7 @@ fi
 echo
 echo "Next: the Mac app goes to Apple for its check (the two Mac files and their checksums change with that),"
 echo "then: both Linux architectures at $HELPER:$V and the two offline archives,"
-echo "then: the tag $TAG, a release $TAG on github.com/$GH_REPO, and the formula and cask in $TAP_REPO."
+echo "then: the tag $TAG, a release $TAG on github.com/$GH_REPO, and the formula and cask in ${TAP_REPOS[*]}."
 printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
 read -r answer
 [ "$answer" = "$V" ] || stop "nothing was uploaded"
@@ -342,7 +344,7 @@ cat >> "$NOTES" <<NOTES_END
 
 **Optional diagnostic helper** \`$HELPER:$V\` (Linux amd64 and arm64). Pin with \`$HELPER@$HELPER_DIGEST\`. Offline archives are attached.
 
-**Install:** on a Mac (Apple silicon) \`brew install --cask pezzking/tap/kubedog-app\`, or the \`.dmg\` below, signed and checked by Apple. For Linux and Windows, take the file for your system below. See the [README](https://github.com/$GH_REPO#install).
+**Install:** on a Mac (Apple silicon) \`brew install --cask eagletlabs/tap/kubedog-app\`, or the \`.dmg\` below, signed and checked by Apple. For Linux and Windows, take the file for your system below. See the [README](https://github.com/$GH_REPO#install).
 
 macOS: built and used daily. Linux and Windows: built, not yet tried by hand on a real desktop.
 NOTES_END
@@ -350,10 +352,9 @@ gh release create "$TAG" --repo "$GH_REPO" --verify-tag --title "Kubedog $V" --n
     "$DIST"/kubedog-"$V"-*.dmg "$DIST"/kubedog-"$V"-*.tar.gz "$DIST"/kubedog-"$V"-*-setup.exe "$DIST"/kubedog-"$V"-*.zip "${HELPERS[@]}" "$DIST/SHA256SUMS"
 
 say "Homebrew formula and cask"
-gh repo clone "$TAP_REPO" "$WORK/tap" -- -q
-mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
+
 BASE="https://github.com/$GH_REPO/releases/download/$TAG"
-cat > "$WORK/tap/Formula/kubedog.rb" <<FORMULA_END
+cat > "$WORK/kubedog.rb" <<FORMULA_END
 # Written by Kubedog's release script; changes made here by hand are lost with the next release.
 class Kubedog < Formula
   desc "Fast desktop app for Kubernetes clusters"
@@ -398,7 +399,7 @@ class Kubedog < Formula
 end
 FORMULA_END
 # The app for the Applications folder; the formula above gives the command.
-cat > "$WORK/tap/Casks/kubedog-app.rb" <<CASK_END
+cat > "$WORK/kubedog-app.rb" <<CASK_END
 # Written by Kubedog's release script; changes made here by hand are lost with the next release.
 cask "kubedog-app" do
   version "$V"
@@ -414,10 +415,19 @@ cask "kubedog-app" do
   app "Kubedog.app"
 end
 CASK_END
-git -C "$WORK/tap" add Formula/kubedog.rb Casks/kubedog-app.rb
-# With the name and address this repository commits with, not the computer's own.
-git -C "$WORK/tap" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -q -m "kubedog $V"
-git -C "$WORK/tap" push -q origin HEAD
+for i in "${!TAP_REPOS[@]}"; do
+    tap="$WORK/tap-$i"
+    gh repo clone "${TAP_REPOS[$i]}" "$tap" -- -q
+    mkdir -p "$tap/Formula" "$tap/Casks"
+    cp "$WORK/kubedog.rb" "$tap/Formula/"
+    cp "$WORK/kubedog-app.rb" "$tap/Casks/"
+    git -C "$tap" add Formula/kubedog.rb Casks/kubedog-app.rb
+    git -C "$tap" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -q -m "kubedog $V"
+done
+for i in "${!TAP_REPOS[@]}"; do
+    say "Publish to ${TAP_REPOS[$i]}"
+    git -C "$WORK/tap-$i" push -q origin HEAD
+done
 
 say "Done: https://github.com/$GH_REPO/releases/tag/$TAG"
-echo "Try it: brew update && brew install --cask pezzking/tap/kubedog-app"
+echo "Try it: brew update && brew install --cask eagletlabs/tap/kubedog-app"

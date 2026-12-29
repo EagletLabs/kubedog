@@ -23,10 +23,12 @@ Get the app and `SHA256SUMS` from [the latest release](https://github.com/pezzki
 With Homebrew, install the same app using this command.
 
 ```sh
-brew install --cask pezzking/tap/kubedog-app
+brew install --cask eagletlabs/tap/kubedog-app
 ```
 
-Update with `brew upgrade --cask kubedog-app`. For an offline Mac, use the disk image.
+If Homebrew requests trust, review the [cask](https://github.com/EagletLabs/homebrew-tap/blob/main/Casks/kubedog-app.rb) and run `brew trust --cask eagletlabs/tap/kubedog-app` before retrying.
+
+Already using `pezzking/tap`? Keep it. Both taps receive the same releases. Update with `brew upgrade --cask kubedog-app`. For an offline Mac, use the disk image.
 
 <details>
 <summary>Run the standalone macOS binary from Terminal</summary>
