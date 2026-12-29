@@ -12,7 +12,7 @@ use super::*;
 
 /// The label every helper has, and nothing else.
 const LABEL: (&str, &str) = ("kubedog-helper", "netlab");
-pub(super) const DEFAULT_IMAGE: &str = concat!("ghcr.io/pezzking/kubedog-helper:", env!("CARGO_PKG_VERSION"));
+pub(super) const DEFAULT_IMAGE: &str = concat!("ghcr.io/eagletlabs/kubedog-helper:", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Prefs {
@@ -573,7 +573,7 @@ pub(super) mod tests {
     }
     #[test]
     fn images() {
-        assert_eq!(check_full(DEFAULT_IMAGE).unwrap(), full("ghcr.io/pezzking/kubedog-helper", env!("CARGO_PKG_VERSION")).unwrap());
+        assert_eq!(check_full(DEFAULT_IMAGE).unwrap(), full("ghcr.io/eagletlabs/kubedog-helper", env!("CARGO_PKG_VERSION")).unwrap());
         assert_eq!(full("nicolaka/netshoot", "v0.13").unwrap(), "nicolaka/netshoot:v0.13");
         let d = format!("sha256:{}", "a".repeat(64));
         assert_eq!(full("registry.example.com:5000/tools/net", &d).unwrap(), format!("registry.example.com:5000/tools/net@{d}"));

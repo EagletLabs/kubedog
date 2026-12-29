@@ -66,8 +66,8 @@ if [ "$BUILD_ONLY" = 0 ] || [ "$NOTARIZE" = 1 ]; then
         || stop "the login for Apple's check ($NOTARY) isn't in the keychain or isn't accepted (see the top of this script)"
 fi
 
-# The public GHCR package stays with its original owner. Match DEFAULT_IMAGE in nethelp.rs.
-HELPER="ghcr.io/pezzking/kubedog-helper"
+# Keep the lowercase registry path in sync with DEFAULT_IMAGE in nethelp.rs.
+HELPER="ghcr.io/eagletlabs/kubedog-helper"
 helper_available() {
     local reason
     if reason=$(crane manifest "$HELPER:$V" 2>&1); then
