@@ -116,9 +116,9 @@ Search the [Superpowers catalog](https://pezzking.github.io/kubedog/superpowers/
 
 For an offline installation, bring the matching package, `SHA256SUMS` and any required command-line tools into the network. The Mac disk image includes Apple’s notarization ticket. The Windows installer bundles its tools.
 
-By default, Kubedog checks GitHub for a new version at startup and every four hours. Updates require your approval.
+By default, Kubedog checks GitHub for a new version at startup and every four hours. Updates require your approval. With automatic checks enabled, the star button also uses the GitHub CLI, if installed, to check once per session whether your account has starred Kubedog. Only clicking the button can add a star.
 
-Enable **Settings → About → Air-gapped** to disable automatic GitHub update checks. To start offline from the first launch, set `KUBEDOG_AIRGAPPED=1` or select **Air-gapped** in the Windows installer (`/AIRGAPPED`, optionally with `/S` for silent installation).
+Enable **Settings → About → Air-gapped** to disable automatic GitHub update and star checks. To start offline from the first launch, set `KUBEDOG_AIRGAPPED=1` or select **Air-gapped** in the Windows installer (`/AIRGAPPED`, optionally with `/S` for silent installation).
 
 In air-gapped mode, the AI Agent pauses reporting channels other than Slack, Mattermost and email. If you enable AI, choose a model reachable inside your network.
 

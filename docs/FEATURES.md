@@ -665,8 +665,11 @@ The short version is in the [README](../README.md). This is the whole list.
   can take for something else. With the cache off, the kubectl that Kubedog starts writes none and asks the cluster
   for all of it each time it asks for something by name (secrets, usage, one object, logs): through a slow proxy
   that is seconds per read, and a read can fail on it. Lists are read by their address and don't need it. kubectl in a terminal, and Helm, are left as they are.
-- **Star us on GitHub** opens the project in your browser and hides the button on this installation.
-  Kubedog does not check your GitHub account. The button stays hidden in narrow windows and in air-gapped mode.
+- **Star us on GitHub** uses the signed-in GitHub CLI account on github.com when you click. If that
+  fails, the project opens in your browser so you can star it there. With automatic version checks on
+  (Settings > About), Kubedog also uses `gh` to check once per session whether you already starred the
+  project. A confirmed star hides the button on this installation. No cluster information goes to GitHub.
+  The button is hidden in narrow windows. Air-gapped mode disables both the button and the check.
 - **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself: it doesn't
   look for a new version. Kubedog switches it on by itself after three looks, a day apart, in which
   github.com couldn't be reached, and says so there; **Look now** tries once more, and an answer switches it off again. An installation can fix it

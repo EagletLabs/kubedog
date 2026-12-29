@@ -104,6 +104,7 @@ mod split;
 mod splitshell;
 mod backup;
 mod update;
+mod github_star;
 mod relogin;
 mod side;
 mod rowmenu;
@@ -767,6 +768,7 @@ pub struct KubedogApp {
     shells: shells::Shells,
     backup: backup::Backup,
     update: update::Update,
+    github_star: github_star::State,
     relogin: relogin::Relogin,
     catalog: oscatalog::Catalog,
     incident: incident::Room,
@@ -967,6 +969,7 @@ impl KubedogApp {
             shells: Default::default(),
             backup: Default::default(),
             update: Default::default(),
+            github_star: Default::default(),
             relogin: Default::default(),
             catalog: Default::default(),
             incident: Default::default(),
@@ -1754,6 +1757,7 @@ impl KubedogApp {
         self.rights_keep();
         while let Ok(m) = self.rx.try_recv() {
             match m {
+                Msg::GithubStar { clicked, success } => self.github_star_result(clicked, success),
                 Msg::Contexts(r) => {
                     self.contexts_loading = false;
                     match r {
@@ -5161,18 +5165,8 @@ impl KubedogApp {
         }
         // Leave the first row to navigation and filtering in narrow windows.
         let min_room = if self.connected { 900.0 } else { 500.0 };
-        if !self.prefs.github_prompt_hidden && tools.available_width() >= u(min_room) && !self.airgapped() {
-            let gold = WARNING();
-            let star = egui::Button::new(RichText::new("★  Star us on GitHub").size(z(13.0)).color(gold))
-                .min_size(egui::vec2(u(154.0), u(28.0)))
-                .corner_radius(CornerRadius::same(18))
-                .fill(gold.gamma_multiply(0.08))
-                .stroke(Stroke::new(1.0, gold.gamma_multiply(0.45)));
-            if tools.add(star).on_hover_text("Open Kubedog on GitHub and hide this button").clicked() {
-                tools.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/pezzking/kubedog"));
-                self.prefs.github_prompt_hidden = true;
-                self.save();
-            }
+        if tools.available_width() >= u(min_room) {
+            self.github_star_button(&mut tools);
         }
         self.navigation_rect = tools.min_rect();
     }

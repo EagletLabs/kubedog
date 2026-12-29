@@ -681,7 +681,7 @@ impl KubedogApp {
                     work::said(ui, t, WARNING());
                 }
             } else {
-                settings::hint(ui, "The only thing Kubedog asks the internet without a click is the look for a new version. Air-gapped also keeps the Ai Agent to Slack, Mattermost and Email channels: channels of other kinds are kept and send nothing. What you set up yourself (AI, Grafana, Proxmox, Elasticsearch, channels of those three kinds) still goes where you point it.");
+                settings::hint(ui, "Air-gapped stops automatic version and GitHub star checks. Air-gapped also keeps the Ai Agent to Slack, Mattermost and Email channels: channels of other kinds are kept and send nothing. What you set up yourself (AI, Grafana, Proxmox, Elasticsearch, channels of those three kinds) still goes where you point it.");
             }
             ui.add_space(10.0);
             let mut on = self.prefs.update_check && !gap;
@@ -691,7 +691,7 @@ impl KubedogApp {
                 self.update.said = None;
                 self.save();
             }
-            settings::hint(ui, "At every start and every four hours Kubedog asks github.com which version is the newest. Nothing about you, this computer or your clusters is sent, and nothing is installed by itself. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
+            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information and installs nothing. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
             ui.add_space(8.0);
             match self.update_there() {
                 Some(v) => {
