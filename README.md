@@ -4,7 +4,7 @@
 
 **A desktop client for Kubernetes on macOS, Windows and Linux.** Find a failing workload, compare logs across pods and check what changed. Kubedog uses your kubeconfig and asks before applying changes to a cluster.
 
-[**Download the latest release**](https://github.com/EagletLabs/kubedog/releases/latest) · [Interactive tour](https://kubedog.eaglet.nl/#look) · [Install](#install) · [Air-gapped setup](#without-internet-air-gapped) · [All features](docs/FEATURES.md)
+[**Download the latest release**](https://github.com/EagletLabs/kubedog/releases/latest) · [Website](https://kubedog.eaglet.nl/) · [Interactive tour](https://kubedog.eaglet.nl/#look) · [Install](#install) · [Air-gapped setup](#without-internet-air-gapped) · [All features](docs/FEATURES.md)
 
 [![Kubedog showing a failing deployment and its recent warning in a sample cluster](docs/images/overview.png)](https://kubedog.eaglet.nl/#look)
 

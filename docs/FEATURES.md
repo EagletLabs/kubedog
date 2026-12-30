@@ -649,6 +649,7 @@ The short version is in the [README](../README.md). This is the whole list.
   everything again. Kubedog never sees a password. It needs `oc` on the computer (the card says so when it's missing);
   with the whole app in WSL, the card gives the line to run in the Linux instead. Other kinds of login only get the
   notice. The card can be put away with "Not now".
+- **Settings > About** shows the installed version, platform, tool locations and settings file. Outside air-gapped mode, open or copy links to the Kubedog website, source code, issue tracker, license, third-party credits and EagletLabs projects Fileflop and Transflop.
 - **Homebrew** installs from `eagletlabs/tap` and existing installations from `pezzking/tap` get the same updates. Kubedog checks releases by GitHub repository ID so a change of owner does not interrupt update notices.
 - **A newer version is told, not installed** (Settings > About): at every start and every four hours Kubedog asks github.com which version is
   the newest; nothing about you or your clusters is sent. When yours is older, the top bar says so, and Settings > About

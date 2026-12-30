@@ -546,12 +546,34 @@ impl KubedogApp {
     }
 
     fn settings_about(&mut self, ui: &mut Ui) {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), Sense::hover());
-        app_mark(ui.painter(), r);
-        ui.add_space(6.0);
-        title(ui, "Kubedog", "Talks to your clusters through kubectl.");
+        let online = !self.airgapped();
+        let link = |ui: &mut Ui, label: &str, url: &str| {
+            link::address(ui, label, url, true, link::Style::new(13.0));
+        };
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(u(78.0)), Sense::hover());
+            app_mark(ui.painter(), r);
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.find_label(RichText::new("Kubedog").size(z(24.0)).strong());
+                    ui.find_label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).color(TEXT_MUTED()));
+                });
+                hint(ui, "A desktop client for Kubernetes and OpenShift by EagletLabs.");
+                if online {
+                    ui.horizontal_wrapped(|ui| {
+                        link(ui, "kubedog.eaglet.nl", "https://kubedog.eaglet.nl/");
+                        link(ui, "GitHub", env!("CARGO_PKG_REPOSITORY"));
+                        link(ui, "Report an issue", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"));
+                    });
+                }
+            });
+        });
+        self.settings_update(ui);
+        ui.add_space(12.0);
         card(ui, |ui| {
-            kv(ui, "Version", env!("CARGO_PKG_VERSION"));
+            heading(ui, "Installation");
+            kv(ui, "Platform", format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH));
             match &self.kubectl.wsl {
                 Some(w) => {
                     kv(ui, "kubectl", format!("{} in {} (WSL)", w.kubectl, w.linux));
@@ -564,9 +586,68 @@ impl KubedogApp {
                 }
             }
             kv(ui, "Settings file", prefs_path().map(|p| clusters::short_path(&p.to_string_lossy())).unwrap_or_default());
-            kv(ui, "Special thanks", "to the third-party components Kubedog is built with and works with; see THIRD-PARTY.md");
         });
-        self.settings_update(ui);
+        ui.add_space(8.0);
+        if !self.airgapped() {
+            ui.horizontal_wrapped(|ui| {
+                link(ui, "Apache 2.0 license", concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/LICENSE"));
+                link(ui, "Third-party credits", concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/THIRD-PARTY.md"));
+            });
+        } else {
+            hint(ui, "Apache 2.0 license · See THIRD-PARTY.md for third-party credits.");
+        }
+        if !self.airgapped() {
+            ui.add_space(14.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.find_label(RichText::new("More from EagletLabs").size(z(15.0)).strong());
+                link(ui, "eaglet.nl", "https://eaglet.nl/");
+            });
+            ui.add_space(4.0);
+            let projects = [
+                ("Fileflop", include_bytes!("../../assets/icons/fileflop.png").as_slice(), "https://fileflop.eaglet.nl/", "Manage files on your server from a web browser."),
+                ("Transflop", include_bytes!("../../assets/icons/transflop.png").as_slice(), "https://transflop.eaglet.nl/", "Share files, send one-time notes and request uploads."),
+            ];
+            let project = |ui: &mut Ui, (name, png, url, description)| {
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        project_logo(ui, name, png, url);
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            link::address(ui, name, url, true, link::Style::new(16.0));
+                            hint(ui, description);
+                        });
+                    });
+                });
+            };
+            if ui.available_width() >= u(680.0) {
+                ui.columns(2, |cols| {
+                    for (col, item) in cols.iter_mut().zip(projects) {
+                        project(col, item);
+                    }
+                });
+            } else {
+                project(ui, projects[0]);
+                ui.add_space(6.0);
+                project(ui, projects[1]);
+            }
+        }
+    }
+}
+
+// Bundled EagletLabs artwork. Decode once per UI context, without fetching anything.
+fn project_logo(ui: &mut Ui, name: &str, png: &[u8], url: &str) {
+    let id = egui::Id::new(("project-logo", name));
+    let texture = ui.ctx().data(|data| data.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let pixels = image::load_from_memory(png).expect("bundled project logo").into_rgba8();
+        let size = [pixels.width() as usize, pixels.height() as usize];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, pixels.as_raw());
+        let texture = ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    let icon = egui::Image::new((texture.id(), egui::Vec2::splat(u(52.0)))).sense(Sense::click());
+    if ui.add(icon).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }
 }
 
