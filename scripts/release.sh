@@ -284,8 +284,16 @@ PROGRAMS=(target/aarch64-apple-darwin/release/kubedog target/x86_64-unknown-linu
           target/aarch64-pc-windows-gnullvm/release/kubedog.exe)
 for p in "${PROGRAMS[@]}" "${HELPERS[@]}"; do
     if strings -a "$p" | grep -F -e "$HOME" -e "/Users/$USER/"; then stop "$p holds a path of this computer"; fi
-    if [ -s plans/never-publish.txt ] && strings -a "$p" | grep -i -F -f plans/never-publish.txt; then
-        stop "$p holds a name from plans/never-publish.txt"
+    if [ -s plans/never-publish.txt ]; then
+        # The public project name overlaps a private name. Mask only the approved
+        # branding, keeping the rest of each string available to the scanner.
+        strings -a "$p" | LC_ALL=C sed -E \
+            -e 's@EagletLabs/kubedog|ghcr.io/eagletlabs/kubedog-helper@_@g' \
+            -e 's@OpenShift by EagletLabs[.]|More from EagletLabs@_@g' \
+            -e 's@https://((kubedog|fileflop|transflop)[.])?eaglet[.]nl/|kubedog[.]eaglet[.]nl|eaglet[.]nlhttps://eaglet[.]nl/@_@g' \
+            | LC_ALL=C grep -i -F -f plans/never-publish.txt >/dev/null && stop "$p holds a name from plans/never-publish.txt"
+        status=("${PIPESTATUS[@]}")
+        [ "${status[*]}" = "0 0 1" ] || stop "Could not check $p against the private names list"
     fi
 done
 [ -s plans/never-publish.txt ] || echo "Note: no plans/never-publish.txt, so only this computer's paths were looked for."
