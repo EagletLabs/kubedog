@@ -2499,6 +2499,14 @@ impl KubedogApp {
         Some(listed.clone())
     }
 
+    /// The page behind an overview's tile, sorted by its column (highest first) if it names one.
+    fn open_page(&mut self, (view, sort): dash::Page) {
+        self.set_view(view);
+        if let Some(col) = sort {
+            self.sort = (Some(col.to_string()), false);
+        }
+    }
+
     fn set_view(&mut self, v: View) {
         if self.view != v || self.selected.is_some() {
             self.navigate(v, None);
@@ -4182,10 +4190,11 @@ fn split(rows: &[Row], good: impl Fn(&Row) -> bool, good_label: &str, idle: impl
     v
 }
 
-/// A kind's health: title, a segmented bar and coloured counts.
-fn health_card(ui: &mut Ui, title: &str, parts: Option<Vec<(Color32, usize, String)>>) {
+/// A kind's health: title, a segmented bar and coloured counts. True when clicked, to open the kind's list.
+fn health_card(ui: &mut Ui, title: &str, parts: Option<Vec<(Color32, usize, String)>>) -> bool {
+    let under = ui.painter().add(egui::Shape::Noop);
     let h = 46.0 + 20.0 * parts.as_ref().map(|p| p.len()).unwrap_or(1).max(1) as f32;
-    ui.allocate_ui_with_layout(egui::vec2(206.0, h), Layout::top_down(Align::Min), |ui| {
+    let area = ui.allocate_ui_with_layout(egui::vec2(206.0, h), Layout::top_down(Align::Min), |ui| {
         ui.set_width(206.0);
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.label(RichText::new(title).size(z(17.0)).color(TEXT_DEFAULT()));
@@ -4224,7 +4233,13 @@ fn health_card(ui: &mut Ui, title: &str, parts: Option<Vec<(Color32, usize, Stri
                 }
             }
         }
-    });
+    }).response.rect;
+    // Over the labels, so a click on the text counts too.
+    let resp = ui.interact(area, ui.id().with(("health", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().set(under, egui::Shape::rect_filled(area.expand(6.0), CornerRadius::same(6), BG_HOVER()));
+    }
+    resp.on_hover_text(format!("Open {title}")).clicked()
 }
 
 fn dashed_rect(p: &egui::Painter, r: egui::Rect, color: Color32) {
@@ -6284,6 +6299,7 @@ impl KubedogApp {
         let mut open_pick: Option<Selected> = None;
         let mut open_shell_for: Option<String> = None;
         let mut open_node: Option<String> = None;
+        let mut open_page: Option<dash::Page> = None;
         let mut open_grafana: Option<(String, String)> = None;
         self.page_scroll().show(ui, |ui| {
             ui.add_space(6.0);
@@ -6294,13 +6310,21 @@ impl KubedogApp {
                     let refused = ctxs.iter().all(|c| self.refused(c, k));
                     if refused { Some(vec![(TEXT_PLACEHOLDER(), 1, String::new())]) } else { p }
                 };
-                health_card(ui, "Nodes", no(Kind::Nodes, nodes.as_ref().map(|r| count_by(r, 0, &[("Ready", SUCCESS(), "Ready"), ("*", DANGER(), "Not Ready")]))));
-                health_card(ui, "Namespaces", no(Kind::Namespaces, nss.as_ref().map(|r| count_by(r, 0, &[("Active", SUCCESS(), "Active"), ("*", INFO(), "Terminating")]))));
-                health_card(ui, "Persistent Volumes", no(Kind::PersistentVolumes, pvs.as_ref().map(|r| count_by(r, 3, &[("Bound", SUCCESS(), "Bound"), ("Available", TEXT_SUBTLE(), "Available"), ("Released", WARNING(), "Released"), ("*", DANGER(), "Failed")]))));
+                if health_card(ui, "Nodes", no(Kind::Nodes, nodes.as_ref().map(|r| count_by(r, 0, &[("Ready", SUCCESS(), "Ready"), ("*", DANGER(), "Not Ready")])))) {
+                    open_page = Some((View::Resource(Kind::Nodes), None));
+                }
+                if health_card(ui, "Namespaces", no(Kind::Namespaces, nss.as_ref().map(|r| count_by(r, 0, &[("Active", SUCCESS(), "Active"), ("*", INFO(), "Terminating")])))) {
+                    open_page = Some((View::Resource(Kind::Namespaces), None));
+                }
+                if health_card(ui, "Persistent Volumes", no(Kind::PersistentVolumes, pvs.as_ref().map(|r| count_by(r, 3, &[("Bound", SUCCESS(), "Bound"), ("Available", TEXT_SUBTLE(), "Available"), ("Released", WARNING(), "Released"), ("*", DANGER(), "Failed")])))) {
+                    open_page = Some((View::Resource(Kind::PersistentVolumes), None));
+                }
                 let stubs = ctxs.iter().any(|c| self.lists.get(&Self::list_key(c, Kind::CustomResourceDefinitions)).and_then(|l| l.items.first()).map(|o| o["kubedogStub"] == true).unwrap_or(false));
-                health_card(ui, if stubs { "Custom kinds" } else { "CRDs" }, crds.as_ref().map(|r| vec![(SUCCESS(), r.len(), if stubs { "Found" } else { "Active" }.to_string())]));
+                if health_card(ui, if stubs { "Custom kinds" } else { "CRDs" }, crds.as_ref().map(|r| vec![(SUCCESS(), r.len(), if stubs { "Found" } else { "Active" }.to_string())])) {
+                    open_page = Some((View::Resource(Kind::CustomResourceDefinitions), None));
+                }
             });
-            if let Some(p) = self.cluster_dashboard(ui, &mut open_node) {
+            if let Some(p) = self.cluster_dashboard(ui, &mut open_node, &mut open_page) {
                 open_pick = Some(p);
             }
             ui.add_space(26.0);
@@ -6466,6 +6490,9 @@ impl KubedogApp {
         if let Some(c) = open_shell_for {
             self.open_context_shell(&c);
         }
+        if let Some(p) = open_page {
+            self.open_page(p);
+        }
         if let Some(n) = open_node {
             self.open_hive(Some(n));
         }
@@ -6512,26 +6539,43 @@ impl KubedogApp {
         let mut open: Option<Selected> = None;
         let events = rows_of(self, Kind::Events);
         let mut show_events = false;
+        let mut open_page: Option<dash::Page> = None;
         self.page_scroll().show(ui, |ui| {
             ui.add_space(6.0);
             ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(22.0, 16.0);
                 let p = pods.clone().map(|v| v.into_iter().map(|x| x.1).collect::<Vec<Row>>());
-                health_card(ui, "Pods", p.as_ref().map(|r| count_by(r, 1, &[("Running", SUCCESS(), "Running"), ("Completed", TEXT_SUBTLE(), "Completed"), ("Pending", WARNING(), "Pending"), ("ContainerCreating", INFO(), "Creating"), ("*", DANGER(), "Failing")])));
+                if health_card(ui, "Pods", p.as_ref().map(|r| count_by(r, 1, &[("Running", SUCCESS(), "Running"), ("Completed", TEXT_SUBTLE(), "Completed"), ("Pending", WARNING(), "Pending"), ("ContainerCreating", INFO(), "Creating"), ("*", DANGER(), "Failing")]))) {
+                    open_page = Some((View::Resource(Kind::Pods), None));
+                }
                 let ready = |r: &Row| -> bool { r.cells.first().map(|c| c.tone == Tone::Success).unwrap_or(false) };
-                health_card(ui, "Deployments", only(rows_of(self, Kind::Deployments)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle")));
-                health_card(ui, "ReplicaSets", only(rows_of(self, Kind::ReplicaSets)).map(|r| {
+                if health_card(ui, "Deployments", only(rows_of(self, Kind::Deployments)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle"))) {
+                    open_page = Some((View::Resource(Kind::Deployments), None));
+                }
+                if health_card(ui, "ReplicaSets", only(rows_of(self, Kind::ReplicaSets)).map(|r| {
                     split(&r, |x| x.cells.first().map(|c| c.text != "0").unwrap_or(false) && x.cells.get(2).map(|c| c.text.clone()) == x.cells.first().map(|c| c.text.clone()), "Running", |x| x.cells.first().map(|c| c.text == "0").unwrap_or(false), "Idle")
-                }));
-                health_card(ui, "DaemonSets", only(rows_of(self, Kind::DaemonSets)).map(|r| split(&r, |x| x.cells.get(1).map(|c| c.text.clone()) == x.cells.get(2).map(|c| c.text.clone()), "Running", |_| false, "")));
-                health_card(ui, "StatefulSets", only(rows_of(self, Kind::StatefulSets)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle")));
-                health_card(ui, "CronJobs", only(rows_of(self, Kind::CronJobs)).map(|r| {
+                })) {
+                    open_page = Some((View::Resource(Kind::ReplicaSets), None));
+                }
+                if health_card(ui, "DaemonSets", only(rows_of(self, Kind::DaemonSets)).map(|r| split(&r, |x| x.cells.get(1).map(|c| c.text.clone()) == x.cells.get(2).map(|c| c.text.clone()), "Running", |_| false, ""))) {
+                    open_page = Some((View::Resource(Kind::DaemonSets), None));
+                }
+                if health_card(ui, "StatefulSets", only(rows_of(self, Kind::StatefulSets)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle"))) {
+                    open_page = Some((View::Resource(Kind::StatefulSets), None));
+                }
+                if health_card(ui, "CronJobs", only(rows_of(self, Kind::CronJobs)).map(|r| {
                     split(&r, |x| x.cells.get(3).map(|c| c.text == "No").unwrap_or(false), "Scheduled", |x| x.cells.get(3).map(|c| c.text == "Yes").unwrap_or(false), "Suspended")
-                }));
-                health_card(ui, "Jobs", only(rows_of(self, Kind::Jobs)).map(|r| count_by(&r, 0, &[("Complete", TEXT_SUBTLE(), "Complete"), ("Running", SUCCESS(), "Running"), ("*", DANGER(), "Failed")])));
+                })) {
+                    open_page = Some((View::Resource(Kind::CronJobs), None));
+                }
+                if health_card(ui, "Jobs", only(rows_of(self, Kind::Jobs)).map(|r| count_by(&r, 0, &[("Complete", TEXT_SUBTLE(), "Complete"), ("Running", SUCCESS(), "Running"), ("*", DANGER(), "Failed")]))) {
+                    open_page = Some((View::Resource(Kind::Jobs), None));
+                }
             });
             ui.add_space(22.0);
-            health_card(ui, "Resource Quotas", only(rows_of(self, Kind::ResourceQuotas)).map(|r| vec![(SUCCESS(), r.len(), "Defined".to_string())]));
+            if health_card(ui, "Resource Quotas", only(rows_of(self, Kind::ResourceQuotas)).map(|r| vec![(SUCCESS(), r.len(), "Defined".to_string())])) {
+                open_page = Some((View::Resource(Kind::ResourceQuotas), None));
+            }
             ui.add_space(22.0);
             if let Some(s) = self.work_summary(ui) {
                 open = Some(s);
@@ -6660,6 +6704,9 @@ impl KubedogApp {
             ui.add_space(16.0);
         });
         self.threshold = new_threshold;
+        if let Some(p) = open_page {
+            self.open_page(p);
+        }
         if show_events {
             self.set_view(View::Resource(Kind::Events));
         }

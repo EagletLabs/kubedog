@@ -54,10 +54,24 @@ pub(super) fn grid(ui: &mut Ui, n: usize, min: f32, h: f32, gap: f32, mut draw: 
     }
 }
 
+/// A page to open from a tile, and the column to sort it by (highest first).
+pub(super) type Page = (View, Option<&'static str>);
+
 /// A dashboard tile: a label, a big number and a hint line.
 pub(super) fn tile(ui: &Ui, r: egui::Rect, label: &str, value: &str, hint: &str, accent: Color32) {
+    tile_on(ui, r, label, value, hint, accent, BG_CARD());
+}
+
+/// A tile that opens the page behind its number: lit under the mouse, true when clicked.
+fn tile_link(ui: &Ui, r: egui::Rect, id: egui::Id, label: &str, value: &str, hint: &str, accent: Color32, tip: &str) -> bool {
+    let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    tile_on(ui, r, label, value, hint, accent, if resp.hovered() { BG_HOVER() } else { BG_CARD() });
+    resp.on_hover_text(tip).clicked()
+}
+
+fn tile_on(ui: &Ui, r: egui::Rect, label: &str, value: &str, hint: &str, accent: Color32, fill: Color32) {
     let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same(8), BG_CARD());
+    p.rect_filled(r, CornerRadius::same(8), fill);
     p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
     p.rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())), CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, accent);
     let x = r.left() + 15.0;
@@ -208,7 +222,7 @@ impl KubedogApp {
     }
 
     /// Headline tiles, pod health ring, per-node load, failing events and top consumers.
-    pub(super) fn cluster_dashboard(&self, ui: &mut Ui, open_node: &mut Option<String>) -> Option<Selected> {
+    pub(super) fn cluster_dashboard(&self, ui: &mut Ui, open_node: &mut Option<String>, open_page: &mut Option<Page>) -> Option<Selected> {
         let mut open: Option<Selected> = None;
         let nodes = self.rows_all(Kind::Nodes).unwrap_or_default();
         let pods = self.rows_all(Kind::Pods).unwrap_or_default();
@@ -256,7 +270,18 @@ impl KubedogApp {
             ("Memory in use", share(mem_frac), of(format!("{} of {}", gib(used.1), gib(alloc.1))), load_color(mem_frac)),
             ("Warnings, last hour", warn_hour.len().to_string(), if warn_hour.is_empty() { "quiet".into() } else { "see below".into() }, good(warn_hour.is_empty(), WARNING())),
         ];
+        // The page behind each tile, sorted so that what the tile counts comes first.
+        let mut pages: [Page; 6] = [
+            (View::Resource(Kind::Nodes), None),
+            (View::Resource(Kind::Pods), None),
+            (View::Resource(Kind::Deployments), None),
+            (View::Resource(Kind::Nodes), Some("CPU Usage")),
+            (View::Resource(Kind::Nodes), Some("Memory Usage")),
+            (View::Resource(Kind::Events), Some("Type")),
+        ];
         if refused {
+            pages[3].0 = View::Resource(Kind::Pods);
+            pages[4].0 = View::Resource(Kind::Pods);
             let (n, cu, mu, ca, ma) = self.pods_summary();
             let of = |a: f64, b: f64| if b > 0.0 { format!("{:.0}% of what they ask for", a / b * 100.0) } else { "from pod usage".into() };
             tiles[0] = ("Nodes under your pods", n.to_string(), "no access to nodes themselves".into(), TEXT_SUBTLE());
@@ -268,10 +293,13 @@ impl KubedogApp {
                 let (mt, ma) = seen.iter().fold((0.0, 0.0), |a, n| (a.0 + n.mem_total, a.1 + n.mem_avail));
                 let down = seen.iter().filter(|n| n.ready == Some(false)).count();
                 tiles[0] = ("Nodes, from Grafana", seen.len().to_string(), if down > 0 { format!("{down} not ready") } else { format!("{n} under your pods") }, if down > 0 { DANGER() } else { SUCCESS() });
+                pages[0] = (View::Observatory, None);
                 if cores > 0.0 {
+                    pages[3] = (View::Observatory, None);
                     tiles[3] = ("CPU in use, whole nodes", format!("{:.0}%", used / cores * 100.0), format!("{used:.1} of {cores:.0} cores"), load_color(used / cores));
                 }
                 if mt > 0.0 {
+                    pages[4] = (View::Observatory, None);
                     tiles[4] = ("Memory in use, whole nodes", format!("{:.0}%", (mt - ma) / mt * 100.0), format!("{} of {}", gib(mt - ma), gib(mt)), load_color((mt - ma) / mt));
                 }
             }
@@ -280,7 +308,13 @@ impl KubedogApp {
         }
         grid(ui, tiles.len(), u(170.0), u(112.0), 14.0, |ui, i, r| {
             let t = &tiles[i];
-            tile(ui, r, t.0, &t.1, &t.2, t.3);
+            let tip = match pages[i].0 {
+                View::Resource(k) => format!("Open {}", k.label()),
+                _ => "Open the nodes in Grafana's numbers".to_string(),
+            };
+            if tile_link(ui, r, egui::Id::new(("dash-tile", i)), t.0, &t.1, &t.2, t.3, &tip) {
+                *open_page = Some(pages[i]);
+            }
         });
 
         section(ui, "Pods and nodes", "");
