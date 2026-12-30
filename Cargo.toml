@@ -39,6 +39,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "metal", "
 winit = "0.30"
 # The standard macOS menu bar (Kubedog, Edit, View, Go, Window, Help).
 muda = { version = "0.17", default-features = false }
+# Whether the system has "Swipe between pages" on (already used by eframe).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Asking DirectX 12 and Vulkan for a graphics card before the window opens (see main.rs); already used by eframe.

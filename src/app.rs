@@ -135,6 +135,7 @@ mod cloud;
 mod feed;
 mod netmap;
 mod storage;
+mod swipe;
 mod terminal;
 use crate::resources::{self, Cell, Kind, SortKey, Tone, GROUPS};
 use crate::theme::*;
@@ -821,6 +822,7 @@ pub struct KubedogApp {
     tab: Tab,
     yaml: HashMap<String, (bool, Result<String, String>)>,
     yaml_edit: Option<(String, String)>,
+    swipe: swipe::Swipe,
     events: HashMap<String, (bool, Result<Vec<Value>, String>)>,
     reveal_secrets: bool,
     /// Secret values the person clicked to reveal (key: object + data key).
@@ -1007,6 +1009,7 @@ impl KubedogApp {
             tab: Tab::Overview,
             yaml: HashMap::new(),
             yaml_edit: None,
+            swipe: Default::default(),
             events: HashMap::new(),
             reveal_secrets: false,
             revealed: HashSet::new(),
@@ -4689,11 +4692,11 @@ impl KubedogApp {
             ui.set_height(22.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(2.0);
-                if chevron(ui, false, !self.forward.is_empty()).on_hover_text("Forward (⌘→ or the mouse's forward button)").clicked() {
+                if chevron(ui, false, !self.forward.is_empty()).on_hover_text(if cfg!(target_os = "macos") { "Forward (⌘→, a swipe to the left or the mouse's forward button)" } else { "Forward (Alt+→ or the mouse's forward button)" }).clicked() {
                     self.go_forward();
                 }
                 ui.add_space(10.0);
-                if chevron(ui, true, self.can_step_back()).on_hover_text(if cfg!(target_os = "macos") { "Back (⌘[, ⌘← or the mouse's back button)" } else { "Back (Alt+← or the mouse's back button)" }).clicked() {
+                if chevron(ui, true, self.can_step_back()).on_hover_text(if cfg!(target_os = "macos") { "Back (⌘[, ⌘←, a swipe to the right or the mouse's back button)" } else { "Back (Alt+← or the mouse's back button)" }).clicked() {
                     self.back_pressed();
                 }
                 drag_area(ui, ui.available_width(), 22.0);
@@ -4999,7 +5002,7 @@ impl KubedogApp {
         }
     }
 
-    /// Back, the one and only: the ← on a page, Esc on an object, the mouse's back button, ⌘[ and ⌘←
+    /// Back, the one and only: the ← on a page, Esc on an object, the mouse's back button, a swipe, ⌘[ and ⌘←
     /// (Alt+← elsewhere), the menu and ‹. From an object to its list, out of a page within a page, else to
     /// where you came from. (The object isn't put in the way back, so pressing on doesn't go in circles.)
     fn back_pressed(&mut self) {
@@ -9030,6 +9033,14 @@ impl eframe::App for KubedogApp {
                         ["click", a] => steps.extend([format!("m {a}"), format!("d {a}"), format!("u {a}")]),
                         // The wheel over a place: "wheel 600,400 -300" (points; less than 0 goes down the page).
                         ["wheel", a, dy] => steps.extend([format!("m {a}"), format!("w {a},{dy}")]),
+                        // Two fingers sideways: "swipe 600,400 150" (more than 0 goes back); "swiping" doesn't let go.
+                        [k @ ("swipe" | "swiping"), a, dx] => {
+                            steps.extend([format!("m {a}"), "swipe start".into()]);
+                            steps.extend((0..10).map(|_| format!("swipe {}", dx.parse::<f32>().unwrap_or(0.0) / 10.0)));
+                            if *k == "swipe" {
+                                steps.push_back("swipe end".into());
+                            }
+                        }
                         ["right", a] => steps.extend([format!("m {a}"), format!("s {a}"), format!("t {a}")]),
                         [k @ ("drag" | "hold"), a, b] => {
                             steps.extend([format!("m {a}"), format!("d {a}")]);
@@ -9053,7 +9064,10 @@ impl eframe::App for KubedogApp {
             let ready = self.frames > 60 && !self.is_loading();
             if ready && self.frames % 3 == 0 {
                 if let Some(step) = self.shot_mouse.as_mut().and_then(|q| q.pop_front()) {
-                    if let Some(dy) = step.strip_prefix("w ").and_then(|p| p.rsplit(',').next()).and_then(|d| d.parse::<f32>().ok()) {
+                    if let Some(s) = step.strip_prefix("swipe ") {
+                        let phase = match s { "start" => egui::TouchPhase::Start, "end" => egui::TouchPhase::End, _ => egui::TouchPhase::Move };
+                        raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(s.parse().unwrap_or(0.0), 0.0), phase, source: egui::MouseWheelSource::Trackpad, modifiers: Default::default() });
+                    } else if let Some(dy) = step.strip_prefix("w ").and_then(|p| p.rsplit(',').next()).and_then(|d| d.parse::<f32>().ok()) {
                         raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() });
                     } else if let Some((k, (x, y))) = step.split_once(' ').and_then(|(k, p)| Some((k.to_string(), p.split_once(',')?))) {
                         if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
@@ -9211,6 +9225,7 @@ impl eframe::App for KubedogApp {
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
         aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::Access | View::NetLab | View::NetReach | View::Releases | View::Autoscaling));
+        let page = ui.available_rect_before_wrap();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -9277,6 +9292,7 @@ impl eframe::App for KubedogApp {
         self.search_ui(&ctx);
         self.dialogs(&ctx);
         self.toasts_ui(&ctx);
+        self.swipe_ui(&ctx, page);
     }
 
     fn on_exit(&mut self) {
