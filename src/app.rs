@@ -6313,7 +6313,7 @@ impl KubedogApp {
                     let refused = ctxs.iter().all(|c| self.refused(c, k));
                     if refused { Some(vec![(TEXT_PLACEHOLDER(), 1, String::new())]) } else { p }
                 };
-                if health_card(ui, "Nodes", no(Kind::Nodes, nodes.as_ref().map(|r| count_by(r, 0, &[("Ready", SUCCESS(), "Ready"), ("*", DANGER(), "Not Ready")])))) {
+                if health_card(ui, "Nodes", no(Kind::Nodes, nodes.as_ref().map(|r| count_by(r, 0, &[("Ready", SUCCESS(), "Ready"), ("*", DANGER(), "Not ready")])))) {
                     open_page = Some((View::Resource(Kind::Nodes), None));
                 }
                 if health_card(ui, "Namespaces", no(Kind::Namespaces, nss.as_ref().map(|r| count_by(r, 0, &[("Active", SUCCESS(), "Active"), ("*", INFO(), "Terminating")])))) {
