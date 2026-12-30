@@ -44,7 +44,7 @@ pub(super) const OPS: &[Op] = &[
     op("redis", "Redis", &["redis.redis.redis.opstreelabs.in", "redisfailovers.databases.spotahome.com", "redisenterpriseclusters.app.redislabs.com"], &[], &[], &[Kind::Pods, Kind::Services, Kind::StatefulSets, Kind::Deployments]),
     op("mongodb", "MongoDB", &["mongodbcommunity.mongodbcommunity.mongodb.com", "perconaservermongodbs.psmdb.percona.com"], &[], &[], &[]),
     // Its operator's group was indentiagraph.io before.
-    op("indentiadb", "IndentiaDB", &["indentiagraphclusters.graph.indentia.ai", "indentiagraphclusters.indentiagraph.io"], &["indentiagraphbackupsets.graph.indentia.ai", "indentiagraphbackupsets.indentiagraph.io"], &[], &[Kind::Pods, Kind::Services, Kind::StatefulSets, Kind::Deployments, Kind::ConfigMaps]),
+    op("indentiadb", "IndentiaDB", &["indentiagraphclusters.indentiadb.indentia.ai", "indentiagraphclusters.indentiagraph.io"], &["indentiagraphbackupsets.indentiadb.indentia.ai", "indentiagraphbackupsets.indentiagraph.io"], &[], &[Kind::Pods, Kind::Services, Kind::StatefulSets, Kind::Deployments, Kind::ConfigMaps]),
     op("rabbitmq", "RabbitMQ", &["rabbitmqclusters.rabbitmq.com"], &["queues.rabbitmq.com", "users.rabbitmq.com"], &[], &[]),
     op("flux", "Flux", &[flux::KS, flux::HR], &["gitrepositories.source.toolkit.fluxcd.io", "ocirepositories.source.toolkit.fluxcd.io", "buckets.source.toolkit.fluxcd.io", "helmrepositories.source.toolkit.fluxcd.io", "helmcharts.source.toolkit.fluxcd.io"], &[], &[]),
     op("flagger", "Flagger", &[flagger::CANARIES], &["metrictemplates.flagger.app", "alertproviders.flagger.app"], &[], &[Kind::Events]),
