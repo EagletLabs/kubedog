@@ -2,6 +2,7 @@
 //! instance is in trouble and what to do, and the verdict. Everything here is pure, and tested at the bottom.
 
 use super::config::{self, Mode};
+use super::end::End;
 use super::*;
 use crate::app::pg::Check;
 use crate::app::redis::judge::{bytes, exposed, image_name, spaced};
@@ -129,7 +130,26 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         let now = stuck(&["OOMKilled"]) > 0;
         say(if now { Tone::Danger } else { Tone::Warning }, if now { "Killed for using too much memory" } else { "It was killed for using too much memory" }.into(), format!("It needed more than {size}."), "Raise the memory limit, or lower the memory a query may use.");
     }
-    let n = stuck(&["CrashLoopBackOff", "Error", "RunContainerError", "CreateContainerConfigError", "Completed"]);
+    // Why they stopped, by their own word; the others only crash.
+    let answers: Vec<&Value> = data.and_then(|d| d["pods"].as_array()).into_iter().flatten().collect();
+    let mut ends: Vec<(End, Vec<&str>)> = vec![];
+    for p in f.pods.iter().filter(|p| !p.p.ready) {
+        if let Some(e) = p.end {
+            match ends.iter_mut().find(|x| x.0 == e) {
+                Some(x) => x.1.push(&p.p.name),
+                None => ends.push((e, vec![&p.p.name])),
+            }
+        }
+    }
+    for (e, pods) in &ends {
+        say(Tone::Danger, e.title(), format!("{} said so when {} last stopped.", pods.join(", "), if pods.len() == 1 { "it" } else { "they" }), e.todo());
+    }
+    let full: Vec<&str> = answers.iter().filter(|d| d["disk_full"] == true).filter_map(|d| d["name"].as_str()).filter(|n| !ends.iter().any(|e| e.0.title() == End::disk_full().title() && e.1.contains(n))).collect();
+    if !full.is_empty() {
+        say(Tone::Danger, End::disk_full().title(), format!("{} says so. It can't store what's written to it.", full.join(", ")), End::disk_full().todo());
+    }
+    const CRASHED: [&str; 5] = ["CrashLoopBackOff", "Error", "RunContainerError", "CreateContainerConfigError", "Completed"];
+    let n = f.pods.iter().filter(|p| p.end.is_none() && CRASHED.contains(&p.p.state.as_str())).count();
     if n > 0 {
         let community = if edition == Some(Edition::Community) { " The Community Edition refuses to start with settings that need Enterprise, and names them." } else { "" };
         say(Tone::Danger, "It keeps stopping".into(), format!("{} can't stay up.{community}", face::many(n as i64, "pod")), "Read the last lines of its log: it says there why it stopped.");
@@ -138,7 +158,6 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         say(Tone::Danger, "It has no pods".into(), format!("Its workload asks for {all}, and none was made."), "See the events of its StatefulSet or Deployment.");
     }
     // What the ones that run say themselves.
-    let answers: Vec<&Value> = data.and_then(|d| d["pods"].as_array()).into_iter().flatten().collect();
     for d in answers.iter().filter(|d| d["ready"] == false) {
         let why = reason_words(d);
         say(Tone::Danger, format!("{} says it isn't ready", d["name"].as_str().unwrap_or("A pod")), if why.is_empty() { "It gives no reason.".into() } else { format!("Its reason: {why}.") }, "Its log tells more.");
@@ -371,6 +390,34 @@ mod tests {
         let mut f = found(1);
         f.env.insert("IG_ACL_ENFORCE".into(), "false".into());
         assert_eq!(first(&f, Edition::Enterprise, None, None).2, "Its access rules are switched off");
+    }
+
+    #[test]
+    fn why_it_stopped() {
+        let left = |r: &str, c: &str| end::of(&json!({ "lastState": { "terminated": { "message": json!({ "version": 1, "reason": r, "component": c }).to_string() } } }));
+        let mut f = found(3);
+        for i in [1, 2] {
+            f.pods[i].p.ready = false;
+            f.pods[i].p.state = "CrashLoopBackOff".into();
+        }
+        f.pods[1].end = left("DataCorrupt", "index");
+        let titles = |f: &Found, d: Option<&Value>| findings(f, None, None, d, None, 0).into_iter().map(|x| x.title).collect::<Vec<_>>();
+        // One said why, the other just crashes.
+        assert_eq!(titles(&f, None)[..2], ["Its index is damaged", "It keeps stopping"]);
+        f.pods[2].end = left("DataCorrupt", "index");
+        let all = findings(&f, None, None, None, None, 0);
+        assert_eq!(all[0].why, "graph-1, graph-2 said so when they last stopped.");
+        assert!(!all.iter().any(|x| x.title == "It keeps stopping"));
+        // It runs again: what was is no trouble now.
+        let mut f = found(1);
+        f.pods[0].end = left("Panic", "server");
+        assert_eq!(first(&f, Edition::Enterprise, None, None).0, State::Running);
+        // Full while it runs, said once.
+        let full = json!({ "pods": [{ "name": "graph-0", "ready": true, "disk_full": true }] });
+        assert_eq!(first(&f, Edition::Enterprise, None, Some(&full)).2, "Its disk is full");
+        f.pods[0].p.ready = false;
+        f.pods[0].end = left("DiskFull", "wal");
+        assert_eq!(titles(&f, Some(&full)).iter().filter(|t| *t == "Its disk is full").count(), 1);
     }
 
     #[test]

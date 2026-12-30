@@ -236,10 +236,11 @@ fn pods(ui: &mut Ui, m: &Model, acts: &mut Acts) {
                 (_, s) => s,
             };
             let says = match d.map(|d| (d["ready"].as_bool(), judge::reason_words(d))) {
+                _ if d.map(|d| d["disk_full"] == true).unwrap_or(false) => "disk full".to_string(),
                 Some((Some(true), _)) => "ready".to_string(),
                 Some((Some(false), why)) if !why.is_empty() => why,
                 Some((Some(false), _)) => "not ready".into(),
-                _ => "-".into(),
+                _ => p.end.filter(|_| !p.p.ready).map(|e| e.title()).unwrap_or("-".into()),
             };
             let role = match d.and_then(|d| d["leader"].as_f64()).filter(|_| f.all() > 1) {
                 Some(l) => if l > 0.0 { "leader" } else { "follower" },

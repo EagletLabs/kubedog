@@ -11,6 +11,7 @@ use super::redis::{self, judge::Svc};
 use super::*;
 
 mod config;
+mod end;
 mod judge;
 mod view;
 
@@ -37,6 +38,8 @@ struct Pod {
     note: String,
     /// When its database last stopped (seconds), when it was started again after that.
     stopped: Option<i64>,
+    /// Why it stopped then, when its server said so.
+    end: Option<end::End>,
 }
 
 /// One instance: the pods of one workload.
@@ -133,8 +136,9 @@ fn doors(s: &Value, f: &Found) -> Vec<(String, String)> {
 
 fn pod_of(p: &Value, c: &Value) -> Pod {
     let note = p["status"]["conditions"].as_array().into_iter().flatten().find(|c| c["type"] == "PodScheduled" && c["status"] == "False").and_then(|c| c["message"].as_str()).unwrap_or("").to_string();
-    let stopped = p["status"]["containerStatuses"].as_array().into_iter().flatten().find(|s| s["name"] == c["name"]).and_then(|s| s["lastState"]["terminated"]["finishedAt"].as_str()).and_then(kube::parse_time);
-    Pod { p: redis::pod_of(p, c, redis::Role::Server), note, stopped }
+    let status = p["status"]["containerStatuses"].as_array().into_iter().flatten().find(|s| s["name"] == c["name"]);
+    let stopped = status.and_then(|s| s["lastState"]["terminated"]["finishedAt"].as_str()).and_then(kube::parse_time);
+    Pod { p: redis::pod_of(p, c, redis::Role::Server), note, stopped, end: status.and_then(end::of) }
 }
 
 fn new_found(id: PgId, spec: &Value, c: &Value, want: Option<usize>, made_by: Option<(String, String)>) -> Found {
@@ -223,7 +227,7 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
         let get = |n: &str| ms.iter().find(|m| plain(&m.0) == n).map(|m| m.2);
         let colour = |c: &str| ms.iter().find(|m| m.0 == "ig_cluster_shards_health" && silo::label(m, "color") == c).map(|m| m.2);
         pods.push(serde_json::json!({
-            "name": name, "licence": licence, "ready": ready, "reasons": r["reasons"], "metrics": asked,
+            "name": name, "licence": licence, "ready": ready, "reasons": r["reasons"], "disk_full": r["storage"] == "disk_full", "metrics": asked,
             "leader": get("is_leader"), "size": get("cluster_size"), "lag": get("replication_lag"), "uptime": get("uptime_seconds"),
             "queries": get("queries_total"), "failed": get("queries_failed_total"), "updates": get("updates_total"),
             "green": colour("green"), "yellow": colour("yellow"), "red": colour("red"), "dead": get("ig_cluster_dead_nodes"),

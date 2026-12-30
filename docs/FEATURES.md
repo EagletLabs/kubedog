@@ -1024,9 +1024,13 @@ The short version is in the [README](../README.md). This is the whole list.
     stopping, killed for memory, no pods, not ready, restarted in the last day, no volume, two pods (no majority),
     several pods that don't form a cluster (cluster mode off, or the Community Edition), most pods of a cluster on one
     node, access rules switched off, or search writes that aren't copied to the other nodes.
+  - **Why it stopped, in its own words:** a current server leaves a line with its pod when it can't start or go on, and
+    the page says what it means and what to do: damaged or missing data (with the part: index, WAL, cluster log),
+    a full disk, a key it can't get, a setting or licence it refuses, and so on. Only known words are read; an older
+    version, or anything else, is "It keeps stopping".
   - **After you allow it** (`/_license`, `/ready` and `/metrics` of its pods, without a login, through a short-lived port
     forward, six pods at most): a trial or licence that has ended (its pods stay ready while requests are refused) or
-    ends within 14 days, the reason a pod gives for not being ready, and, where its metrics are open, queries a second,
+    ends within 14 days, the reason a pod gives for not being ready, a full disk, and, where its metrics are open, queries a second,
     failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
     are a warning: current versions only do that when no login is set up.
   - **What's never done:** no query is run, nothing stored in it is read, and no key or login is used. For AI: which
