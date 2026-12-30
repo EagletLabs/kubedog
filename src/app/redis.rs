@@ -11,8 +11,8 @@
 use super::pg::{Check, PgId};
 use super::*;
 
-mod judge;
-mod view;
+pub(super) mod judge;
+pub(super) mod view;
 
 use judge::{Finding, Load, Series, Svc, Verdict};
 
@@ -51,27 +51,27 @@ pub(super) enum Password {
 /// One pod of an instance.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Pod {
-    name: String,
-    node: String,
-    ready: bool,
-    restarts: i64,
+    pub(super) name: String,
+    pub(super) node: String,
+    pub(super) ready: bool,
+    pub(super) restarts: i64,
     /// Why it isn't ready, in Kubernetes' own word ("Pending", "CrashLoopBackOff", "OOMKilled"…).
-    state: String,
-    role: Role,
+    pub(super) state: String,
+    pub(super) role: Role,
     /// The container that runs Redis (for its log).
-    container: String,
+    pub(super) container: String,
     /// When it was made (seconds), when known.
-    made: Option<i64>,
+    pub(super) made: Option<i64>,
     /// The persistent volume claims its Redis container mounts, and whether it mounts the node's disk or a scratch
     /// folder (which a new pod doesn't keep).
-    claims: Vec<String>,
-    host: bool,
-    scratch: bool,
+    pub(super) claims: Vec<String>,
+    pub(super) host: bool,
+    pub(super) scratch: bool,
     /// Its Redis was killed for memory once (and runs again).
-    oom: bool,
+    pub(super) oom: bool,
     /// The port of the exporter in it, when there is one.
-    exporter: Option<u16>,
-    labels: Value,
+    pub(super) exporter: Option<u16>,
+    pub(super) labels: Value,
 }
 
 /// How it's set, from its arguments as written. Never a password.
@@ -114,7 +114,7 @@ impl Found {
 
 /// Everything a container is started with, word by word: its command, its arguments and the extra flags some images
 /// take from an environment variable. An empty argument stays as an empty word, and quotes round a word are gone.
-fn tokens(c: &Value) -> Vec<String> {
+pub(super) fn tokens(c: &Value) -> Vec<String> {
     let mut out = vec![];
     let args = c["command"].as_array().into_iter().flatten().chain(c["args"].as_array().into_iter().flatten()).filter_map(|x| x.as_str());
     let extra = c["env"].as_array().into_iter().flatten().filter(|e| e["name"].as_str().map(|n| n.ends_with("_EXTRA_FLAGS")).unwrap_or(false)).filter_map(|e| e["value"].as_str());
@@ -187,7 +187,7 @@ fn settings_of(w: &[String], env: &dyn Fn(&str) -> Option<String>) -> Settings {
     }
 }
 
-fn pod_of(p: &Value, c: &Value, role: Role) -> Pod {
+pub(super) fn pod_of(p: &Value, c: &Value, role: Role) -> Pod {
     let cname = c["name"].as_str().unwrap_or("");
     let statuses = p["status"]["containerStatuses"].as_array();
     let st = statuses.into_iter().flatten().find(|s| s["name"] == cname);
@@ -232,7 +232,7 @@ fn pod_of(p: &Value, c: &Value, role: Role) -> Pod {
 }
 
 /// The operator's object that made a pod's workload (a RedisFailover, a Redis...), when it says so.
-fn made_by(p: &Value, workload: &str, owners: &[&Value]) -> Option<(String, String)> {
+pub(super) fn made_by(p: &Value, workload: &str, owners: &[&Value]) -> Option<(String, String)> {
     let outside = |o: &Value| o["kind"].as_str().is_some() && !o["apiVersion"].as_str().unwrap_or("").starts_with("apps/") && !matches!(o["kind"].as_str(), Some("Job" | "ReplicaSet"));
     let o = &p["metadata"]["ownerReferences"][0];
     if outside(o) && !o["apiVersion"].as_str().unwrap_or("").starts_with("batch/") {
@@ -714,7 +714,7 @@ impl KubedogApp {
 }
 
 /// A service as the page says it: where it's reached, and whether from outside the cluster too.
-fn service_of(s: &Value, redis_port: u16) -> Svc {
+pub(super) fn service_of(s: &Value, redis_port: u16) -> Svc {
     let name = s["metadata"]["name"].as_str().unwrap_or("").to_string();
     let ns = s["metadata"]["namespace"].as_str().unwrap_or("");
     let ports: Vec<&Value> = s["spec"]["ports"].as_array().into_iter().flatten().collect();

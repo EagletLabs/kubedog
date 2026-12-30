@@ -127,6 +127,7 @@ impl KubedogApp {
             View::Silo => sub(&self.silo_sel, "S3 storage"),
             View::Vllm => sub(&self.vllm_sel, "vLLM model server"),
             View::Op(_) if self.redis_sel.is_some() && powers::power_of(self.view) == Some("redis") => sub(&self.redis_sel, "Redis instance"),
+            View::Op(_) if self.idb_sel.is_some() && powers::power_of(self.view) == Some("indentiadb") => sub(&self.idb_sel, "IndentiaDB"),
             View::Dex => sub(&self.dex.sel, "Dex"),
             View::Incident => self.incident.sel.as_ref().filter(|_| self.incident.tab == 1).map(|s| format!("Why is {} {} broken", s.kind.singular(), s.name)),
             _ => None,
@@ -347,6 +348,16 @@ impl KubedogApp {
                     f.ctxs = vec![id.ctx.clone()];
                 }
                 self.pods_near(&mut f, self.redis_sel.clone());
+            }
+            // Which IndentiaDB there are, their edition and what Kubedog's own checks say.
+            View::Op(_) if powers::power_of(self.view) == Some("indentiadb") => {
+                for t in self.idb_facts(&shown) {
+                    f.add(Class::State, t, None);
+                }
+                if let Some(id) = &self.idb_sel {
+                    f.ctxs = vec![id.ctx.clone()];
+                }
+                self.pods_near(&mut f, self.idb_sel.clone());
             }
             // Which Dex there is and what Kubedog's own checks say; its issuer and the kinds of its connectors are values.
             View::Dex => {

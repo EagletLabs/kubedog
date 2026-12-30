@@ -1,0 +1,348 @@
+//! IndentiaDB: the parts that decide (no drawing): which edition it is, what its licence says, the rules for why an
+//! instance is in trouble and what to do, and the verdict. Everything here is pure, and tested at the bottom.
+
+use super::*;
+use crate::app::pg::Check;
+use crate::app::redis::judge::{bytes, exposed, image_name, spaced};
+
+// ---------- edition and licence ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Edition {
+    Enterprise,
+    Community,
+    Trial,
+}
+
+impl Edition {
+    pub fn word(self) -> &'static str {
+        match self {
+            Edition::Enterprise => "Enterprise",
+            Edition::Community => "Community Edition",
+            Edition::Trial => "Trial",
+        }
+    }
+}
+
+/// The edition by the name of the image. IndentiaDB and IndentiaGraph are one product; the plain name is the Community
+/// Edition for `indentiadb` (as it's published) and Enterprise for `indentiagraph`. What the server says goes first.
+pub(super) fn edition_of(image: &str) -> Option<Edition> {
+    Some(match image_name(image).as_str() {
+        "indentiadb-trial" | "indentiagraph-trial" => Edition::Trial,
+        "indentiadb" | "indentiadb-community" | "indentiagraph-community" => Edition::Community,
+        "indentiagraph" | "indentiagraph-enterprise" | "indentiadb-enterprise" => Edition::Enterprise,
+        _ => return None,
+    })
+}
+
+/// What it says of its licence.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Licence {
+    pub edition: Edition,
+    /// A licence key was put in (else it's a trial, the free edition, or a build without a licence check).
+    pub key: bool,
+    pub until: Option<String>,
+    pub days: Option<i64>,
+    pub to: Option<String>,
+}
+
+pub(super) fn licence(v: &Value) -> Option<Licence> {
+    let kind = v["type"].as_str()?;
+    let edition = match kind {
+        "trial" => Edition::Trial,
+        "community" => Edition::Community,
+        "licensed" | "internal" => if v["edition"] == "community" { Edition::Community } else { Edition::Enterprise },
+        _ => return None,
+    };
+    Some(Licence { edition, key: kind == "licensed", until: v["expires_at"].as_str().map(String::from), days: v["days_remaining"].as_i64(), to: v["issued_to"].as_str().filter(|t| !t.is_empty()).map(String::from) })
+}
+
+/// The licence in words, and how it stands.
+pub(super) fn licence_words(l: &Licence) -> (String, Tone) {
+    let what = if l.edition == Edition::Trial { "trial" } else { "licence" };
+    match (l.days, &l.until) {
+        (Some(d), Some(u)) if d < 0 => (format!("{what} ended on {u}"), Tone::Danger),
+        (Some(d), Some(u)) => (format!("{what} until {u} ({})", if d == 0 { "today is the last day".into() } else { format!("{} left", face::many(d, "day")) }), if d <= SOON { Tone::Warning } else { Tone::Success }),
+        _ if l.edition == Edition::Community => ("free, doesn't end".into(), Tone::Success),
+        _ => ("no end date".into(), Tone::Success),
+    }
+}
+
+/// Days before its end that a licence is worth a warning.
+const SOON: i64 = 14;
+
+// ---------- the rules ----------
+
+/// One thing worth saying about an instance: what it is, why, and what to do about it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Finding {
+    pub tone: Tone,
+    pub title: String,
+    pub why: String,
+    pub todo: String,
+}
+
+impl Finding {
+    pub fn check(&self) -> Check {
+        Check { tone: self.tone, title: self.title.clone(), detail: format!("{} {}", self.why, self.todo).trim().to_string() }
+    }
+}
+
+/// "no_leader" is "no leader".
+pub(super) fn reason_words(d: &Value) -> String {
+    d["reasons"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).map(|r| r.replace('_', " ")).collect::<Vec<_>>().join(", ")
+}
+
+/// Look it over, worst first. `data` is the last answer, `reach` the services in front of it (None when not read).
+pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Licence>, data: Option<&Value>, reach: Option<&[Svc]>, now: i64) -> Vec<Finding> {
+    let mut out: Vec<Finding> = vec![];
+    let mut say = |tone: Tone, title: String, why: String, todo: &str| out.push(Finding { tone, title, why, todo: todo.into() });
+    let (up, all) = (f.up(), f.all());
+    let stuck = |words: &[&str]| f.pods.iter().filter(|p| words.contains(&p.p.state.as_str())).count();
+    if all == 0 && f.pods.is_empty() {
+        return out;
+    }
+    // The licence first: with an ended one the pods stay ready and every request is refused.
+    if let Some(l) = licence {
+        let what = if l.edition == Edition::Trial { "trial" } else { "licence" };
+        let until = l.until.clone().unwrap_or_default();
+        match l.days {
+            Some(d) if d < 0 => say(Tone::Danger, format!("The {what} has ended"), format!("It ended on {until}. Its pods can still be ready, but it refuses requests."), "Put in a new licence key."),
+            Some(d) if d <= SOON => say(Tone::Warning, format!("The {what} ends soon"), format!("It ends on {until}, {}. After that it refuses requests.", if d == 0 { "today".into() } else { format!("in {}", face::many(d, "day")) }), "Put in a new licence key before then."),
+            _ => {}
+        }
+    }
+    // The pods.
+    let n = stuck(&["Unschedulable"]);
+    if n > 0 {
+        let note = f.pods.iter().map(|p| p.note.as_str()).find(|n| !n.is_empty()).unwrap_or("No node takes it.");
+        // What comes after the first sentences is about making room for it, which says little.
+        let note = note.split(" no new claims").next().unwrap_or(note).split(" preemption:").next().unwrap_or(note);
+        say(Tone::Danger, format!("{} can't be placed on a node", face::many(n as i64, "pod")), note.to_string(), "See the pod's Scheduling tab.");
+    }
+    if stuck(&["ImagePullBackOff", "ErrImagePull", "InvalidImageName"]) > 0 {
+        say(Tone::Danger, "Its image can't be pulled".into(), "The registry refused it or doesn't answer, or the name is wrong.".into(), "See the pod's Events.");
+    }
+    if stuck(&["OOMKilled"]) > 0 || f.pods.iter().any(|p| p.p.oom) {
+        let size = f.memory_limit.map(|l| format!("its limit of {}", bytes(l))).unwrap_or_else(|| "what the node had for it".into());
+        let now = stuck(&["OOMKilled"]) > 0;
+        say(if now { Tone::Danger } else { Tone::Warning }, if now { "Killed for using too much memory" } else { "It was killed for using too much memory" }.into(), format!("It needed more than {size}."), "Raise the memory limit, or lower the memory a query may use.");
+    }
+    let n = stuck(&["CrashLoopBackOff", "Error", "RunContainerError", "CreateContainerConfigError", "Completed"]);
+    if n > 0 {
+        let community = if edition == Some(Edition::Community) { " The Community Edition refuses to start with settings that need Enterprise, and names them." } else { "" };
+        say(Tone::Danger, "It keeps stopping".into(), format!("{} can't stay up.{community}", face::many(n as i64, "pod")), "Read the last lines of its log: it says there why it stopped.");
+    }
+    if f.pods.is_empty() {
+        say(Tone::Danger, "It has no pods".into(), format!("Its workload asks for {all}, and none was made."), "See the events of its StatefulSet or Deployment.");
+    }
+    // What the ones that run say themselves.
+    let answers: Vec<&Value> = data.and_then(|d| d["pods"].as_array()).into_iter().flatten().collect();
+    for d in answers.iter().filter(|d| d["ready"] == false) {
+        let why = reason_words(d);
+        say(Tone::Danger, format!("{} says it isn't ready", d["name"].as_str().unwrap_or("A pod")), if why.is_empty() { "It gives no reason.".into() } else { format!("Its reason: {why}.") }, "Its log tells more.");
+    }
+    if up == 0 && !f.pods.is_empty() {
+        let running = stuck(&["Not ready"]) > 0;
+        say(Tone::Danger, "No pod is ready".into(), if running { "It runs, but doesn't pass its readiness check. Loading a large index can take a while." } else { "Nothing can reach it." }.into(), "Open a pod for its events and its log.");
+    } else if up < all && up > 0 {
+        say(Tone::Warning, format!("{up} of {all} pods ready"), "The others aren't ready, or aren't there.".into(), "Open the ones that aren't to see their events and their log.");
+    }
+    // Restarts: a recent one is news, many old ones only a remark.
+    let (restarts, last) = (f.pods.iter().map(|p| p.p.restarts).sum::<i64>(), f.pods.iter().filter_map(|p| p.stopped).max());
+    if up > 0 {
+        match last.filter(|t| restarts > 0 && now - t < 86400) {
+            Some(t) => say(Tone::Warning, "It restarted in the last day".into(), format!("The last time {} ago; {} in all.", kube::human_duration((now - t).max(1)), face::many(restarts, "restart")), "See the log of the run before this one."),
+            None if restarts >= 10 => say(Tone::Muted, format!("Restarted {restarts} times"), "Not in the last day, as far as Kubernetes still knows.".into(), ""),
+            None => {}
+        }
+    }
+    // Copies.
+    if edition == Some(Edition::Community) && all > 1 {
+        say(Tone::Warning, format!("{all} pods of a single-node edition"), "The Community Edition doesn't form a cluster: each pod is a database of its own, so answers depend on which one is asked.".into(), "Run one pod, or use Enterprise.");
+    } else if all == 2 {
+        say(Tone::Warning, "Two pods can't outvote each other".into(), "A cluster needs a majority to write: with two, losing one stops it.".into(), "Run three, or one.");
+    }
+    // Its data.
+    let lost = f.pods.iter().filter(|p| p.p.claims.is_empty()).count();
+    if lost > 0 {
+        let host = f.pods.iter().any(|p| p.p.claims.is_empty() && p.p.host);
+        say(Tone::Warning, "Its data is on no volume of its own".into(), if host { "It's kept on the node's disk, and gone when the pod moves to another node." } else { "A new pod starts empty." }.into(), "Give it a persistent volume, unless its data is made anew at every start.");
+    }
+    if let Some(d) = data {
+        let n = |k: &str| d[k].as_f64().unwrap_or(0.0);
+        if n("red") > 0.0 {
+            say(Tone::Danger, format!("{} without a working copy", face::many(n("red") as i64, "shard")), "What's in them can't be read or written now.".into(), "Bring back the pods that hold them.");
+        }
+        if n("yellow") > 0.0 {
+            say(Tone::Warning, format!("{} short of copies", face::many(n("yellow") as i64, "shard")), "They work, with less to fall back on.".into(), "Check the pods that aren't ready.");
+        }
+        // Only when every pod told: a leader that wasn't heard isn't a missing one.
+        let told = answers.iter().filter(|p| p["leader"].is_number()).count();
+        if all > 1 && told == all && n("leaders") == 0.0 && edition != Some(Edition::Community) {
+            say(Tone::Danger, "It has no leader".into(), "None of its pods leads the cluster, so nothing can be written.".into(), "Check that the pods reach each other.");
+        }
+        if n("lag") > 1000.0 {
+            say(Tone::Warning, "A copy is behind".into(), format!("By {} changes: it may answer with older data.", spaced(n("lag"))), "Give it time after a restart; else look at that pod's load and disk.");
+        }
+        // Current versions keep their metrics for an administrator, unless no login is set up at all.
+        if d["open"] == true {
+            let out = reach.unwrap_or(&[]).iter().find(|s| exposed(s));
+            let why = "It gave its metrics without a login. Current versions only do that when no login is set up, and then anyone who reaches it may do everything.";
+            match out {
+                Some(s) => say(Tone::Danger, "Reachable from outside, maybe without a login".into(), format!("{why} Service {} ({}) is open to outside the cluster.", s.name, s.kind), "Set up authentication, or close the service."),
+                None => say(Tone::Warning, "It may not ask for a login".into(), why.into(), "Set up authentication if others can reach it."),
+            }
+        }
+        for e in d["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
+            say(Tone::Muted, "Couldn't ask a pod".into(), e.to_string(), if f.https { "It serves HTTPS; this computer has to trust its certificate." } else { "" });
+        }
+    }
+    if !f.image.contains('@') && (f.image.ends_with(":latest") || !f.image.rsplit('/').next().unwrap_or("").contains(':')) {
+        say(Tone::Muted, "Its image isn't pinned".into(), "The tag is latest (or none): a restart may bring another version.".into(), "Name a version.");
+    }
+    out.sort_by_key(|c| match c.tone {
+        Tone::Danger => 0,
+        Tone::Warning => 1,
+        _ => 2,
+    });
+    out
+}
+
+// ---------- the verdict ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum State {
+    Broken,
+    Partly,
+    Look,
+    Starting,
+    Running,
+    Off,
+}
+
+impl State {
+    pub fn word(self) -> &'static str {
+        match self {
+            State::Broken => "Down",
+            State::Partly => "Partly down",
+            State::Look => "To look at",
+            State::Starting => "Starting",
+            State::Running => "Running",
+            State::Off => "Switched off",
+        }
+    }
+    /// The order of the cards: the worst first.
+    pub fn rank(self) -> u8 {
+        self as u8
+    }
+}
+
+/// What the page says first.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Verdict {
+    pub state: State,
+    pub tone: Tone,
+    pub headline: String,
+    pub why: String,
+    pub todo: String,
+}
+
+pub(super) fn verdict(f: &Found, found: &[Finding]) -> Verdict {
+    let (up, all) = (f.up(), f.all());
+    let make = |state, tone, headline: String, why: String, todo: String| Verdict { state, tone, headline, why, todo };
+    if all == 0 && f.pods.is_empty() {
+        return make(State::Off, Tone::Muted, "Switched off: 0 replicas".into(), "Its workload asks for no pods.".into(), String::new());
+    }
+    let worst = found.first().filter(|x| matches!(x.tone, Tone::Danger | Tone::Warning));
+    let starting = !f.pods.is_empty() && f.pods.iter().all(|p| matches!(p.p.state.as_str(), "Pending" | "ContainerCreating" | "PodInitializing"));
+    if up == 0 && starting {
+        return make(State::Starting, Tone::Info, "Starting: no pod is ready yet".into(), String::new(), String::new());
+    }
+    match worst {
+        Some(w) => {
+            let state = if up == 0 { State::Broken } else if up < all { State::Partly } else { State::Look };
+            make(state, w.tone, w.title.clone(), w.why.clone(), w.todo.clone())
+        }
+        None => make(State::Running, Tone::Success, format!("Running: {up} of {all} pods ready"), String::new(), String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn found(pods: usize) -> Found {
+        let pod = |i: usize| {
+            let p = json!({ "metadata": { "name": format!("graph-{i}") }, "spec": { "volumes": [{ "name": "d", "persistentVolumeClaim": { "claimName": format!("d-{i}") } }] }, "status": { "conditions": [{ "type": "Ready", "status": "True" }], "containerStatuses": [{ "name": "db", "ready": true, "restartCount": 0 }] } });
+            super::super::pod_of(&p, &json!({ "name": "db", "volumeMounts": [{ "name": "d" }] }))
+        };
+        Found { id: PgId { ctx: "c".into(), ns: "shop".into(), name: "graph".into() }, image: "x/indentiagraph:1".into(), pods: (0..pods).map(pod).collect(), want: Some(pods), http: Some(7001), https: false, search: None, memory_limit: None, made_by: None }
+    }
+
+    fn first(f: &Found, e: Edition, l: Option<&Licence>, d: Option<&Value>) -> (State, Tone, String) {
+        let v = verdict(f, &findings(f, Some(e), l, d, Some(&[]), 1_000_000));
+        (v.state, v.tone, v.headline)
+    }
+
+    #[test]
+    fn the_three_editions() {
+        for (image, e) in [
+            ("ghcr.io/indentiaplatform/indentiadb:2.1", Some(Edition::Community)),
+            ("ghcr.io/indentiaplatform/indentiadb-trial@sha256:ab", Some(Edition::Trial)),
+            ("r.example:5000/a/indentiagraph@sha256:ab", Some(Edition::Enterprise)),
+            ("r.example/indentiagraph-community:1", Some(Edition::Community)),
+            ("r.example/indentiagraph-operator:1", None),
+            ("r.example/indentiadb-docs:1", None),
+        ] {
+            assert_eq!(edition_of(image), e, "{image}");
+        }
+        let l = |v: Value| licence(&v).map(|l| (l.edition, l.key));
+        assert_eq!(l(json!({ "type": "trial", "edition": "enterprise" })), Some((Edition::Trial, false)));
+        assert_eq!(l(json!({ "type": "licensed", "edition": "enterprise" })), Some((Edition::Enterprise, true)));
+        assert_eq!(l(json!({ "type": "internal" })), Some((Edition::Enterprise, false)));
+        assert_eq!(l(json!({ "type": "community", "edition": "community" })), Some((Edition::Community, false)));
+        assert_eq!(l(json!({ "license": { "status": "active" } })), None);
+    }
+
+    #[test]
+    fn a_licence_that_ends() {
+        let l = |days: i64| Licence { edition: Edition::Trial, key: false, until: Some("2027-01-10".into()), days: Some(days), to: None };
+        assert_eq!(first(&found(1), Edition::Trial, Some(&l(-1)), None), (State::Look, Tone::Danger, "The trial has ended".into()));
+        assert_eq!(first(&found(1), Edition::Trial, Some(&l(0)), None).2, "The trial ends soon");
+        assert_eq!(first(&found(1), Edition::Trial, Some(&l(15)), None).0, State::Running);
+        assert_eq!(licence_words(&l(1)).0, "trial until 2027-01-10 (1 day left)");
+    }
+
+    #[test]
+    fn pods_and_copies() {
+        assert_eq!(first(&found(3), Edition::Enterprise, None, None).0, State::Running);
+        assert_eq!(first(&found(2), Edition::Enterprise, None, None).2, "Two pods can't outvote each other");
+        assert_eq!(first(&found(3), Edition::Community, None, None).2, "3 pods of a single-node edition");
+        let mut off = found(0);
+        assert_eq!(first(&off, Edition::Enterprise, None, None).0, State::Off);
+        off.want = Some(1);
+        assert_eq!(first(&off, Edition::Enterprise, None, None), (State::Broken, Tone::Danger, "It has no pods".into()));
+        let mut f = found(1);
+        f.pods[0].p.ready = false;
+        f.pods[0].p.state = "Unschedulable".into();
+        f.pods[0].note = "0/12 nodes are available: 5 node(s) had untolerated taint(s). no new claims to deallocate, preemption: x".into();
+        let v = verdict(&f, &findings(&f, None, None, None, None, 0));
+        assert_eq!((v.state, v.why.as_str()), (State::Broken, "0/12 nodes are available: 5 node(s) had untolerated taint(s)."));
+        f.pods[0].p.state = "Pending".into();
+        assert_eq!(first(&f, Edition::Enterprise, None, None).0, State::Starting);
+    }
+
+    #[test]
+    fn what_it_says_itself() {
+        let not = json!({ "pods": [{ "name": "graph-0", "ready": false, "reasons": ["no_leader"] }] });
+        let f = findings(&found(1), None, None, Some(&not), None, 0);
+        assert_eq!((f[0].title.as_str(), f[0].why.as_str()), ("graph-0 says it isn't ready", "Its reason: no leader."));
+        let pods = |n: usize| (0..n).map(|_| json!({ "leader": 0.0 })).collect::<Vec<_>>();
+        assert_eq!(first(&found(3), Edition::Enterprise, None, Some(&json!({ "leaders": 0.0, "pods": pods(3) }))).2, "It has no leader");
+        // One pod wasn't heard: it may be the leader.
+        assert_eq!(first(&found(3), Edition::Enterprise, None, Some(&json!({ "leaders": 0.0, "pods": pods(2) }))).0, State::Running);
+        assert_eq!(first(&found(1), Edition::Enterprise, None, Some(&json!({ "open": true }))).2, "It may not ask for a login");
+    }
+}

@@ -315,7 +315,7 @@ pub(super) fn pills(o: &Value, now: i64) -> Vec<(String, Color32, String)> {
         .into_iter()
         .flatten()
         .map(|c| {
-            let t = c["type"].as_str().unwrap_or("");
+            let t = pod::cond_type(c);
             let yes = c["status"] == "True";
             let ok = good_when_true(t).map(|g| g == yes);
             let col = match ok {

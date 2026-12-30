@@ -415,7 +415,7 @@ The short version is in the [README](../README.md). This is the whole list.
     looked at.
 - **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, Rook Ceph,
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten; see below), Flux as a chain, Flagger's canaries;
-  Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
+  Strimzi, Redis, MongoDB, IndentiaDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
   - **Certificates: why one is stuck, and what uses it.** A card lists the certificates that need a look, the worst
     first. For each: its request, order and challenge as cert-manager made them, and the issuer, read as one chain
@@ -1004,6 +1004,27 @@ The short version is in the [README](../README.md). This is the whole list.
     the name of the secret is shown, never what's in it). A config file that is mounted isn't read, so what only
     it says is "not seen", not "off". Off in Settings > Superpowers reads nothing for it, not even the pods. For
     AI: which instances there are, their state word and the headings of Kubedog's own checks; no argument.
+- **IndentiaDB**, also called IndentiaGraph (a graph database): Enterprise, Community Edition and Trial, found by their
+  pods, whether its operator made them or not:
+  - **Found by:** an image named `indentiadb` or `indentiagraph` (also with `-enterprise`, `-community` or `-trial`), or
+    the command `indentiagraph serve`. The operator, a router and a Job's pods aren't one. A StatefulSet or Deployment
+    with 0 replicas is shown as Switched off.
+  - **Edition:** what the server says of itself, once you let Kubedog look inside; until then the name of its image
+    (`indentiadb` is the Community Edition, `indentiagraph` is Enterprise), and the page says which of the two it is.
+  - **Front page:** a summary (instances, pods ready, editions, the first licence to end) and a card for each
+    instance, the worst first. Below, the operator's IndentiaGraphClusters and backup sets.
+  - **An instance's page:** a verdict with why and what to do, its pods (node, restarts, leader or follower, what each
+    says of itself, its volume), the services that reach it, and its edition, licence, version and ports.
+  - **Why it's red, from the pods alone:** can't be placed (with the scheduler's words), image can't be pulled, keeps
+    stopping, killed for memory, no pods, not ready, restarted in the last day, no volume, two pods (no majority), or
+    several pods of the Community Edition, which doesn't form a cluster.
+  - **After you allow it** (`/_license`, `/ready` and `/metrics` of its pods, without a login, through a short-lived port
+    forward, six pods at most): a trial or licence that has ended (its pods stay ready while requests are refused) or
+    ends within 14 days, the reason a pod gives for not being ready, and, where its metrics are open, queries a second,
+    failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
+    are a warning: current versions only do that when no login is set up.
+  - **What's never done:** no query is run, nothing stored in it is read, and no key or login is used. For AI: which
+    instances there are, their edition and state, and the headings of Kubedog's own checks; not who a licence is for.
 - **Dex** (the OpenID Connect login server, dexidp/dex):
   - **Front page:** a summary and a card for every Dex: a state (Working, To look at, Partly down, Starting,
     Down, Broken) as the colour of its edge, the issuer's address, pods ready, the version (the tag of its
@@ -1154,7 +1175,7 @@ Component pages match known container image names. Renamed images can be missed 
 | Page | Components |
 |---|---|
 | Vault & OpenBao | Vault and OpenBao |
-| Data stores | Cassandra, CockroachDB, ClickHouse, Milvus, IndentiaDB and Apache Jena Fuseki |
+| Data stores | Cassandra, CockroachDB, ClickHouse, Milvus and Apache Jena Fuseki. IndentiaDB has its own page. |
 | Inference servers | Ollama, SGLang, Text Embeddings Inference, Triton and LMCache. vLLM retains its own page. |
 | NVIDIA components | GPU Operator, Network Operator, DRA driver, Confidential Computing Manager, NIM Operator and DCGM Exporter |
 | Network services | CoreDNS, ExternalDNS, Traefik, NGINX Ingress, Cilium, Envoy Gateway and Istio |

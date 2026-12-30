@@ -263,6 +263,7 @@ impl KubedogApp {
             "openshift" => self.ask_openshift(force),
             "gpu" => self.ask_dra(force),
             "redis" => self.refresh_redis(force),
+            "indentiadb" => self.refresh_idb(force),
             _ => {}
         }
     }
@@ -293,6 +294,12 @@ impl KubedogApp {
                 return;
             }
         }
+        if op.id == "indentiadb" {
+            if let Some(id) = self.idb_sel.clone() {
+                self.idb_detail(ui, &id);
+                return;
+            }
+        }
         // Gateways and MetalLB are tabs of the Network page; the Policies page is a tab of Security.
         let net = network::member(self.view);
         let sec = secpage::page_of(self.view) == View::Security;
@@ -319,6 +326,7 @@ impl KubedogApp {
                 "flux" => self.flux_page(ui, op),
                 "flagger" => self.flagger_page(ui),
                 "redis" if self.has_redis() => self.redis_front(ui, op),
+                "indentiadb" => self.idb_front(ui, op),
                 _ => self.generic_page(ui, op),
             };
             ui.add_space(20.0);

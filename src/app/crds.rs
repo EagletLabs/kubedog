@@ -883,7 +883,7 @@ impl KubedogApp {
                             let st = c["status"].as_str().unwrap_or("");
                             let good = st == "True";
                             ui.find_label(RichText::new(if good { "✓" } else if st == "False" { "×" } else { "?" }).strong().color(if good { SUCCESS() } else if st == "False" { DANGER() } else { WARNING() }));
-                            ui.find_label(RichText::new(c["type"].as_str().unwrap_or("")).strong().color(TEXT_DEFAULT()));
+                            ui.find_label(RichText::new(pod::cond_type(c)).strong().color(TEXT_DEFAULT()));
                             if let Some(r) = c["reason"].as_str() {
                                 ui.find_label(RichText::new(r).size(z(12.5)).color(TEXT_MUTED()));
                             }
