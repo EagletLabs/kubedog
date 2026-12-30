@@ -10,6 +10,7 @@ use super::pg::PgId;
 use super::redis::{self, judge::Svc};
 use super::*;
 
+mod config;
 mod judge;
 mod view;
 
@@ -54,6 +55,10 @@ pub(super) struct Found {
     memory_limit: Option<f64>,
     /// The operator's object that made it.
     made_by: Option<(String, String)>,
+    /// Where its configuration is, the settings its pod gives it, and what they make it: one node or a cluster.
+    source: config::Source,
+    env: config::Conf,
+    mode: config::Mode,
 }
 
 impl Found {
@@ -98,13 +103,41 @@ fn ports_of(c: &Value) -> (Option<u16>, bool, Option<u16>) {
     (http, https, search)
 }
 
+/// The addresses a service gives: one for each of its ports, the database's own APIs first, and what answers there. A
+/// headless service leads straight to the pod, so there the pod's port counts.
+fn doors(s: &Value, f: &Found) -> Vec<(String, String)> {
+    let (name, ns) = (s["metadata"]["name"].as_str().unwrap_or(""), s["metadata"]["namespace"].as_str().unwrap_or(""));
+    let headless = s["spec"]["clusterIP"] == "None";
+    let mut out: Vec<(u8, String, String)> = vec![];
+    for p in s["spec"]["ports"].as_array().into_iter().flatten() {
+        let Some(port) = p["port"].as_u64().map(|x| x as u16) else { continue };
+        let to = match (p["targetPort"].as_u64(), p["targetPort"].as_str()) {
+            (Some(n), _) => Some(n as u16),
+            (_, Some("http" | "https")) => f.http,
+            (_, Some("es" | "elasticsearch")) => f.search,
+            (_, Some(_)) => None,
+            _ => Some(port),
+        };
+        let (rank, what) = if to.is_some() && to == f.http {
+            (0, "Graph API (SPARQL)".to_string())
+        } else if to.is_some() && to == f.search {
+            (1, "Elasticsearch-compatible API".to_string())
+        } else {
+            (2, p["name"].as_str().unwrap_or("another port").to_string())
+        };
+        out.push((rank, format!("{name}.{ns}.svc:{}", if headless { to.unwrap_or(port) } else { port }), what));
+    }
+    out.sort_by_key(|x| x.0);
+    out.into_iter().map(|x| (x.1, x.2)).collect()
+}
+
 fn pod_of(p: &Value, c: &Value) -> Pod {
     let note = p["status"]["conditions"].as_array().into_iter().flatten().find(|c| c["type"] == "PodScheduled" && c["status"] == "False").and_then(|c| c["message"].as_str()).unwrap_or("").to_string();
     let stopped = p["status"]["containerStatuses"].as_array().into_iter().flatten().find(|s| s["name"] == c["name"]).and_then(|s| s["lastState"]["terminated"]["finishedAt"].as_str()).and_then(kube::parse_time);
     Pod { p: redis::pod_of(p, c, redis::Role::Server), note, stopped }
 }
 
-fn new_found(id: PgId, c: &Value, want: Option<usize>, made_by: Option<(String, String)>) -> Found {
+fn new_found(id: PgId, spec: &Value, c: &Value, want: Option<usize>, made_by: Option<(String, String)>) -> Found {
     let (http, https, search) = ports_of(c);
     Found {
         id,
@@ -116,6 +149,9 @@ fn new_found(id: PgId, c: &Value, want: Option<usize>, made_by: Option<(String, 
         search,
         memory_limit: c["resources"]["limits"]["memory"].as_str().map(resources::mem_bytes).filter(|m| *m > 0.0),
         made_by,
+        source: config::source(spec, c),
+        env: config::env(c),
+        mode: Default::default(),
     }
 }
 
@@ -139,7 +175,7 @@ fn find(ctx: &str, pods: &[Value], owners: &[&Value]) -> Vec<Found> {
         let id = id(ns, workload);
         let at = out.iter().position(|f| f.id == id).unwrap_or_else(|| {
             let want = owner(ns, workload).map(|w| w["spec"]["replicas"].as_u64().unwrap_or(1) as usize);
-            out.push(new_found(id, c, want, redis::made_by(p, workload, owners)));
+            out.push(new_found(id, &p["spec"], c, want, redis::made_by(p, workload, owners)));
             out.len() - 1
         });
         out[at].pods.push(pod_of(p, c));
@@ -151,7 +187,7 @@ fn find(ctx: &str, pods: &[Value], owners: &[&Value]) -> Vec<Found> {
         let id = id(ns, name);
         if !out.iter().any(|f| f.id == id) {
             let made = m["ownerReferences"].as_array().into_iter().flatten().find(|o| o["controller"] == true).and_then(|o| Some((o["kind"].as_str()?.to_string(), o["name"].as_str()?.to_string())));
-            out.push(new_found(id, c, Some(w["spec"]["replicas"].as_u64().unwrap_or(1) as usize), made));
+            out.push(new_found(id, &w["spec"]["template"]["spec"], c, Some(w["spec"]["replicas"].as_u64().unwrap_or(1) as usize), made));
         }
     }
     for f in &mut out {
@@ -253,6 +289,10 @@ pub(super) fn reading(v: &Value) -> (f64, f64) {
 
 /// Everything a page says about one instance, gathered once so drawing borrows nothing of the app.
 struct Model {
+    /// The settings of its configuration file, or why they aren't known.
+    conf: Result<config::Conf, String>,
+    /// For each of `services`, the addresses it gives: (address, what answers there).
+    doors: Vec<Vec<(String, String)>>,
     f: Found,
     edition: Option<Edition>,
     /// What it said of its licence, when it was asked.
@@ -322,28 +362,41 @@ impl KubedogApp {
             }
             let m = self.idb_model(f);
             let edition = m.edition.map(|e| format!(" ({})", e.word())).unwrap_or_default();
-            out.push(format!("IndentiaDB {}{edition} in {}: {}, {} of {} pods ready", m.f.id.name, m.f.id.ns, m.verdict.state.word(), m.f.up(), m.f.all()));
+            out.push(format!("IndentiaDB {}{edition} in {}: {}, {} of {} pods ready{}", m.f.id.name, m.f.id.ns, m.verdict.state.word(), m.f.up(), m.f.all(), m.f.mode.words(m.f.all()).map(|w| format!(", {w}")).unwrap_or_default()));
             out.extend(m.found.iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).map(|c| format!("IndentiaDB {}: {}", m.f.id.name, c.title)));
         }
         out
     }
 
-    fn idb_model(&self, f: Found) -> Model {
+    /// The settings of its configuration file, or why they aren't known.
+    fn idb_conf(&self, f: &Found) -> Result<config::Conf, String> {
+        match &f.source {
+            config::Source::Image => Err("Its configuration is in the image, where Kubedog doesn't look.".into()),
+            config::Source::Other => Err("Its configuration isn't in a config map.".into()),
+            config::Source::Map { name, key } => match self.refs(&f.id.ctx, Kind::ConfigMaps, &f.id.ns) {
+                None => Err(self.missing(&f.id.ctx, Kind::ConfigMaps).map(|w| format!("Not known: {w}.")).unwrap_or_default()),
+                Some(l) => l.into_iter().find(|m| m["metadata"]["name"] == name.as_str()).and_then(|m| m["data"][key].as_str()).map(config::read).ok_or_else(|| format!("Config map {name} has no {key}.")),
+            },
+        }
+    }
+
+    fn idb_model(&self, mut f: Found) -> Model {
         let key = Self::idb_key(&f.id);
         let s = self.served.get(&key);
         let trail: &[(i64, Value)] = s.map(|s| &s.trail[..]).unwrap_or(&[]);
         let data = s.and_then(|s| s.data.clone());
         let licence = data.as_ref().and_then(|d| judge::licence(&d["licence"]));
         let edition = licence.as_ref().map(|l| l.edition).or_else(|| judge::edition_of(&f.image));
-        let services = self.refs(&f.id.ctx, Kind::Services, &f.id.ns).map(|l| {
-            l.into_iter()
-                .filter(|s| s["spec"]["selector"].as_object().map(|m| !m.is_empty()).unwrap_or(false) && f.pods.iter().any(|p| podnet::selector_matches(&s["spec"]["selector"], &p.p.labels)))
-                .map(|s| redis::service_of(s, f.http.or(f.search).unwrap_or(HTTP)))
-                .collect::<Vec<_>>()
-        });
+        let conf = self.idb_conf(&f);
+        f.mode = config::mode(edition, conf.as_ref().ok());
+        let behind: Option<Vec<&Value>> = self.refs(&f.id.ctx, Kind::Services, &f.id.ns).map(|l| l.into_iter().filter(|s| s["spec"]["selector"].as_object().map(|m| !m.is_empty()).unwrap_or(false) && f.pods.iter().any(|p| podnet::selector_matches(&s["spec"]["selector"], &p.p.labels))).collect());
+        let doors = behind.iter().flatten().map(|s| doors(s, &f)).collect();
+        let services = behind.map(|l| l.into_iter().map(|s| redis::service_of(s, f.http.or(f.search).unwrap_or(HTTP))).collect::<Vec<_>>());
         let found = judge::findings(&f, edition, licence.as_ref(), data.as_ref(), services.as_deref(), kube::now_secs());
         let verdict = judge::verdict(&f, &found);
         Model {
+            conf,
+            doors,
             edition,
             licence,
             allowed: self.login_allowed(&key),
@@ -486,6 +539,16 @@ mod tests {
         assert_eq!(serves(&c("example/indentiagraph:1", &[], &["backup"])), Some(false));
         assert_eq!(serves(&c("example/own-build:1", &["/usr/bin/indentiagraph"], &["serve"])), Some(true));
         assert!(server(&json!({ "spec": { "containers": [c("example/tiles:v1", &[], &["serve", "/"])] } })).is_none());
+    }
+
+    #[test]
+    fn every_port_of_a_service_is_an_address() {
+        let c = json!({ "image": "indentiagraph:1", "ports": [{ "name": "http", "containerPort": 7001 }, { "name": "es", "containerPort": 9200 }, { "name": "raft", "containerPort": 7002 }] });
+        let f = new_found(PgId { ctx: "c".into(), ns: "shop".into(), name: "graph".into() }, &Value::Null, &c, Some(1), None);
+        let svc = |ip: &str, ports: Value| json!({ "metadata": { "name": "graph", "namespace": "shop" }, "spec": { "clusterIP": ip, "ports": ports } });
+        let (graph, search) = ("Graph API (SPARQL)".to_string(), "Elasticsearch-compatible API".to_string());
+        assert_eq!(doors(&svc("10.0.0.1", json!([{ "name": "es", "port": 9200, "targetPort": "es" }, { "name": "http", "port": 80, "targetPort": "http" }])), &f), [("graph.shop.svc:80".to_string(), graph.clone()), ("graph.shop.svc:9200".into(), search)]);
+        assert_eq!(doors(&svc("None", json!([{ "name": "raft", "port": 7002 }, { "name": "http", "port": 80, "targetPort": 7001 }])), &f), [("graph.shop.svc:7001".to_string(), graph), ("graph.shop.svc:7002".into(), "raft".into())]);
     }
 
     #[test]

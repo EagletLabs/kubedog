@@ -1,6 +1,7 @@
 //! IndentiaDB: drawing. A card for every instance on the front page; on an instance's page the verdict first, then its
 //! edition and licence, how busy it is, its pods and how it's reached. Nothing is decided here (see `judge`).
 
+use super::config::{self, Mode};
 use super::judge::{self, State};
 use super::*;
 use crate::app::pg::pill;
@@ -50,6 +51,7 @@ pub(super) fn front(ui: &mut Ui, models: &[Model], multi: bool) -> Option<PgId> 
     let said = words(&[(state(State::Running), "running"), (look, "to look at"), (down, "down"), (state(State::Starting), "starting"), (state(State::Off), "switched off")]);
     let (up, all) = models.iter().fold((0, 0), |a, m| (a.0 + m.f.up(), a.1 + m.f.all()));
     let kinds = words(&[(edition(Edition::Enterprise), "Enterprise"), (edition(Edition::Community), "Community"), (edition(Edition::Trial), "Trial"), (count(&|m| m.edition.is_none()), "not known")]);
+    let modes = words(&[(count(&|m| m.f.mode == Mode::Cluster && m.f.all() > 2), "HA"), (count(&|m| m.f.mode == Mode::Cluster && m.f.all() < 3), "cluster, no HA"), (count(&|m| m.f.mode == Mode::Single), "single")]);
     let asked = models.iter().filter(|m| m.licence.is_some()).count();
     // The licence that ends first.
     let next = models.iter().filter_map(|m| Some((m.licence.as_ref()?.days?, &m.f.id.name))).min();
@@ -61,7 +63,7 @@ pub(super) fn front(ui: &mut Ui, models: &[Model], multi: bool) -> Option<PgId> 
     };
     let tiles = [
         ("Instances", models.len().to_string(), said, if down > 0 { DANGER() } else if look > 0 { WARNING() } else { SUCCESS() }),
-        ("Pods ready", format!("{up} of {all}"), "all instances together".into(), if up < all { WARNING() } else { SUCCESS() }),
+        ("Pods ready", format!("{up} of {all}"), modes, if up < all { WARNING() } else { SUCCESS() }),
         ("Editions", [Edition::Enterprise, Edition::Community, Edition::Trial].iter().filter(|e| edition(**e) > 0).count().to_string(), kinds, INFO()),
         ("First licence to end", value, sub, col),
     ];
@@ -93,6 +95,7 @@ fn card_face(ui: &Ui, r: egui::Rect, m: &Model, multi: bool, hovered: bool) {
     text_at(ui, x, r.top() + u(46.0), &place, 12.0, TEXT_SUBTLE(), w);
     let left = paint_pill(ui, right, r.top() + u(50.0), edition_word(m), edition_color(m));
     let mut facts = vec![format!("{} of {} ready", m.f.up(), m.f.all())];
+    facts.extend(m.f.mode.words(m.f.all()));
     if let Some(v) = version(m) {
         facts.push(v);
     }
@@ -158,7 +161,11 @@ pub(super) fn body(ui: &mut Ui, m: &Model, acts: &mut Acts) {
             ui.add_space(14.0);
             check_list(ui, &checks);
         },
-        |ui| setup(ui, m),
+        |ui| {
+            running(ui, m);
+            ui.add_space(14.0);
+            setup(ui, m);
+        },
     );
 }
 
@@ -248,6 +255,52 @@ fn pods(ui: &mut Ui, m: &Model, acts: &mut Acts) {
     }
 }
 
+/// One node or a cluster, and the settings that go with it. A setting that isn't given is said to be so: the image may
+/// have its own.
+fn running(ui: &mut Ui, m: &Model) {
+    let f = &m.f;
+    let all = f.all();
+    pg::panel(ui, "Mode and settings", "from its configuration and its pod");
+    let why = m.conf.as_ref().err().cloned().unwrap_or_default();
+    setting_row(ui, "Mode", "", f.mode.words(all).as_deref().unwrap_or("not known"), &if f.mode == Mode::Unknown { why } else { f.mode.meaning(all) });
+    let yes = |v: bool| if v { "on" } else { "off" };
+    if let Ok(c) = &m.conf {
+        let n = |k: &str, d: u32| c.get(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(d);
+        if f.mode == Mode::Cluster {
+            let shards = n("cluster.num_shards", 1);
+            setting_row(ui, "Shards", "", &shards.to_string(), if shards == 1 { "All data in one group, copied to every voting node." } else { "" });
+            if shards > 1 {
+                setting_row(ui, "Copies of a shard", "", &(n("cluster.replicas_per_shard", 2) + 1).to_string(), "The leader's included, when there are enough nodes.");
+            }
+        }
+        let is = |k: &str| c.get(k).map(|v| v == "true").unwrap_or(false);
+        let tls = match (is("security.tls_enabled"), is("security.mtls_enabled")) {
+            (true, true) => "on, with client certificates",
+            (true, false) => "on",
+            _ => "off",
+        };
+        setting_row(ui, "Its own TLS", "", tls, if tls == "off" { "A route or proxy in front of it may still add it." } else { "" });
+    }
+    let e = |k: &str| f.env.get(k).map(|v| v.as_str());
+    if f.mode == Mode::Single && m.edition != Some(Edition::Community) {
+        let kept = e("IG_RDF_WAL_DIR").is_some() || e(config::ON_DISK).is_some();
+        setting_row(ui, "Updates kept at a restart", "", if kept { "yes, on disk" } else { "not set in its pod" }, if kept { "" } else { "Without IG_RDF_WAL_DIR or a store on disk, updates are only in memory." });
+    }
+    setting_row(ui, "Production mode", "", e("IG_PRODUCTION").map(|v| yes(config::on(v))).unwrap_or("not set"), "When it's on, it refuses to start without a login.");
+    if let Some(v) = e("IG_ES_ACL_ENFORCE") {
+        setting_row(ui, "Access rules in search", "", yes(config::on(v)), "For the Elasticsearch-compatible API.");
+    }
+    if let Some(v) = e("ES_TEXT_ENGINE") {
+        setting_row(ui, "Text search engine", "", v, "");
+    }
+    if let Some(v) = e("IG_RAFT_LOG_RECOVERY").filter(|_| f.mode == Mode::Cluster) {
+        setting_row(ui, "When its log is damaged", "", v, if v == "truncate" { "It drops the damaged end, and only what wasn't committed." } else { "" });
+    }
+    if let config::Source::Map { name, .. } = &f.source {
+        setting_row(ui, "Configuration", "", &format!("config map {name}"), "");
+    }
+}
+
 fn setup(ui: &mut Ui, m: &Model) {
     let f = &m.f;
     pg::panel(ui, "Edition and setup", "from its pods, and its licence when it's asked");
@@ -279,14 +332,17 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
     if list.is_empty() {
         ui.label(RichText::new(if m.f.pods.is_empty() { "It has no pods to reach." } else { "No service sends it traffic." }).size(z(13.0)).color(TEXT_MUTED()));
     }
-    for s in list.iter().take(6) {
-        ui.horizontal_wrapped(|ui| {
-            link::address(ui, &s.address, &s.address, false, link::Style::new(15.0).plain(PRIMARY_TEXT()));
-            let t = ui.add(egui::Label::new(RichText::new(format!("service {}", s.name)).size(z(12.0)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if t.on_hover_text("Open the service").clicked() {
-                acts.go = Some(ops::obj(&m.f.id.ctx, Kind::Services, &m.f.id.ns, &s.name));
-            }
-        });
+    for (s, doors) in list.iter().zip(&m.doors).take(6) {
+        let t = ui.add(egui::Label::new(RichText::new(format!("Service {}", s.name)).size(z(12.0)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if t.on_hover_text("Open the service").clicked() {
+            acts.go = Some(ops::obj(&m.f.id.ctx, Kind::Services, &m.f.id.ns, &s.name));
+        }
+        for (address, what) in doors {
+            ui.horizontal_wrapped(|ui| {
+                link::address(ui, address, address, false, link::Style::new(15.0).plain(PRIMARY_TEXT()));
+                ui.label(RichText::new(what).size(z(12.0)).color(TEXT_MUTED()));
+            });
+        }
         if let Some(o) = &s.outside {
             ui.label(RichText::new(format!("{} from outside the cluster: {o}", s.kind)).size(z(12.0)).color(WARNING()));
         }

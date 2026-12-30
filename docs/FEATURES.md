@@ -1011,13 +1011,19 @@ The short version is in the [README](../README.md). This is the whole list.
     with 0 replicas is shown as Switched off.
   - **Edition:** what the server says of itself, once you let Kubedog look inside; until then the name of its image
     (`indentiadb` is the Community Edition, `indentiagraph` is Enterprise), and the page says which of the two it is.
-  - **Front page:** a summary (instances, pods ready, editions, the first licence to end) and a card for each
+  - **Mode:** single node, HA with its number of nodes, or a cluster too small for HA. The server decides that by
+    `[cluster] enabled` in its configuration, so that's read from its config map, not guessed from the number of pods.
+    With it: shards and copies, its own TLS, whether updates are kept at a restart, production mode, access rules in
+    search and the text search engine. Only these settings are taken; no address, key or password.
+  - **Front page:** a summary (instances, pods ready, modes, editions, the first licence to end) and a card for each
     instance, the worst first. Below, the operator's IndentiaGraphClusters and backup sets.
   - **An instance's page:** a verdict with why and what to do, its pods (node, restarts, leader or follower, what each
-    says of itself, its volume), the services that reach it, and its edition, licence, version and ports.
+    says of itself, its volume), the services that reach it with an address for
+    each API (SPARQL and Elasticsearch-compatible), and its edition, licence, version and ports.
   - **Why it's red, from the pods alone:** can't be placed (with the scheduler's words), image can't be pulled, keeps
-    stopping, killed for memory, no pods, not ready, restarted in the last day, no volume, two pods (no majority), or
-    several pods of the Community Edition, which doesn't form a cluster.
+    stopping, killed for memory, no pods, not ready, restarted in the last day, no volume, two pods (no majority),
+    several pods that don't form a cluster (cluster mode off, or the Community Edition), most pods of a cluster on one
+    node, access rules switched off, or search writes that aren't copied to the other nodes.
   - **After you allow it** (`/_license`, `/ready` and `/metrics` of its pods, without a login, through a short-lived port
     forward, six pods at most): a trial or licence that has ended (its pods stay ready while requests are refused) or
     ends within 14 days, the reason a pod gives for not being ready, and, where its metrics are open, queries a second,

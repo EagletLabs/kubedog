@@ -1,6 +1,7 @@
 //! IndentiaDB: the parts that decide (no drawing): which edition it is, what its licence says, the rules for why an
 //! instance is in trouble and what to do, and the verdict. Everything here is pure, and tested at the bottom.
 
+use super::config::{self, Mode};
 use super::*;
 use crate::app::pg::Check;
 use crate::app::redis::judge::{bytes, exposed, image_name, spaced};
@@ -160,8 +161,26 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
     // Copies.
     if edition == Some(Edition::Community) && all > 1 {
         say(Tone::Warning, format!("{all} pods of a single-node edition"), "The Community Edition doesn't form a cluster: each pod is a database of its own, so answers depend on which one is asked.".into(), "Run one pod, or use Enterprise.");
+    } else if f.mode == Mode::Single && all > 1 {
+        say(Tone::Warning, format!("{all} pods that don't form a cluster"), "Cluster mode is off in its configuration: each pod is a database of its own, so answers depend on which one is asked.".into(), "Run one pod, or turn cluster mode on.");
     } else if all == 2 {
         say(Tone::Warning, "Two pods can't outvote each other".into(), "A cluster needs a majority to write: with two, losing one stops it.".into(), "Run three, or one.");
+    }
+    // A cluster is only as good as its spread: one node that takes the majority with it is no HA.
+    if f.mode == Mode::Cluster && all > 2 {
+        let on = |n: &str| f.pods.iter().filter(|p| p.p.node == n).count();
+        let most = f.pods.iter().map(|p| p.p.node.as_str()).filter(|n| !n.is_empty()).map(|n| (on(n), n)).max();
+        if let Some((n, node)) = most.filter(|x| all - x.0.min(all) < all / 2 + 1) {
+            say(Tone::Warning, "One node can stop the cluster".into(), format!("{n} of its {all} pods run on {node}. Without that node there's no majority, so nothing can be written."), "Spread the pods over nodes.");
+        }
+    }
+    // Settings that take a guard away.
+    let set = |k: &str| f.env.get(k).map(|v| config::on(v));
+    if set("IG_ACL_BYPASS") == Some(true) || set("IG_ACL_ENFORCE") == Some(false) {
+        say(Tone::Warning, "Its access rules are switched off".into(), "IG_ACL_BYPASS or IG_ACL_ENFORCE in its pod says so: rules on who may see what aren't applied.".into(), "Take the setting out, unless it's for a test.");
+    }
+    if f.mode == Mode::Cluster && all > 1 && set("IG_ES_ALLOW_UNREPLICATED_WRITES") == Some(true) {
+        say(Tone::Warning, "Search writes may stay on one node".into(), "IG_ES_ALLOW_UNREPLICATED_WRITES is on: what's written through the Elasticsearch-compatible API may not be copied to the other nodes.".into(), "It's meant for development only.");
     }
     // Its data.
     let lost = f.pods.iter().filter(|p| p.p.claims.is_empty()).count();
@@ -179,7 +198,7 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         }
         // Only when every pod told: a leader that wasn't heard isn't a missing one.
         let told = answers.iter().filter(|p| p["leader"].is_number()).count();
-        if all > 1 && told == all && n("leaders") == 0.0 && edition != Some(Edition::Community) {
+        if all > 1 && told == all && n("leaders") == 0.0 && edition != Some(Edition::Community) && f.mode != Mode::Single {
             say(Tone::Danger, "It has no leader".into(), "None of its pods leads the cluster, so nothing can be written.".into(), "Check that the pods reach each other.");
         }
         if n("lag") > 1000.0 {
@@ -278,7 +297,7 @@ mod tests {
             let p = json!({ "metadata": { "name": format!("graph-{i}") }, "spec": { "volumes": [{ "name": "d", "persistentVolumeClaim": { "claimName": format!("d-{i}") } }] }, "status": { "conditions": [{ "type": "Ready", "status": "True" }], "containerStatuses": [{ "name": "db", "ready": true, "restartCount": 0 }] } });
             super::super::pod_of(&p, &json!({ "name": "db", "volumeMounts": [{ "name": "d" }] }))
         };
-        Found { id: PgId { ctx: "c".into(), ns: "shop".into(), name: "graph".into() }, image: "x/indentiagraph:1".into(), pods: (0..pods).map(pod).collect(), want: Some(pods), http: Some(7001), https: false, search: None, memory_limit: None, made_by: None }
+        Found { id: PgId { ctx: "c".into(), ns: "shop".into(), name: "graph".into() }, image: "x/indentiagraph:1".into(), pods: (0..pods).map(pod).collect(), want: Some(pods), http: Some(7001), https: false, search: None, memory_limit: None, made_by: None, source: Default::default(), env: Default::default(), mode: Default::default() }
     }
 
     fn first(f: &Found, e: Edition, l: Option<&Licence>, d: Option<&Value>) -> (State, Tone, String) {
@@ -332,6 +351,26 @@ mod tests {
         assert_eq!((v.state, v.why.as_str()), (State::Broken, "0/12 nodes are available: 5 node(s) had untolerated taint(s)."));
         f.pods[0].p.state = "Pending".into();
         assert_eq!(first(&f, Edition::Enterprise, None, None).0, State::Starting);
+    }
+
+    #[test]
+    fn the_mode_counts() {
+        let mut f = found(3);
+        f.mode = Mode::Single;
+        assert_eq!(first(&f, Edition::Enterprise, None, None).2, "3 pods that don't form a cluster");
+        f.mode = Mode::Cluster;
+        assert_eq!(first(&f, Edition::Enterprise, None, None).0, State::Running);
+        for (i, n) in ["a", "a", "b"].iter().enumerate() {
+            f.pods[i].p.node = n.to_string();
+        }
+        assert_eq!(first(&f, Edition::Enterprise, None, None).2, "One node can stop the cluster");
+        f.pods[1].p.node = "c".into();
+        assert_eq!(first(&f, Edition::Enterprise, None, None).0, State::Running);
+        f.env.insert("IG_ES_ALLOW_UNREPLICATED_WRITES".into(), "true".into());
+        assert_eq!(first(&f, Edition::Enterprise, None, None).2, "Search writes may stay on one node");
+        let mut f = found(1);
+        f.env.insert("IG_ACL_ENFORCE".into(), "false".into());
+        assert_eq!(first(&f, Edition::Enterprise, None, None).2, "Its access rules are switched off");
     }
 
     #[test]
