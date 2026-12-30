@@ -546,7 +546,6 @@ impl KubedogApp {
     }
 
     fn settings_about(&mut self, ui: &mut Ui) {
-        let online = !self.airgapped();
         let link = |ui: &mut Ui, label: &str, url: &str| {
             link::address(ui, label, url, true, link::Style::new(13.0));
         };
@@ -560,13 +559,11 @@ impl KubedogApp {
                     ui.find_label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).color(TEXT_MUTED()));
                 });
                 hint(ui, "A desktop client for Kubernetes and OpenShift by EagletLabs.");
-                if online {
-                    ui.horizontal_wrapped(|ui| {
-                        link(ui, "kubedog.eaglet.nl", "https://kubedog.eaglet.nl/");
-                        link(ui, "GitHub", env!("CARGO_PKG_REPOSITORY"));
-                        link(ui, "Report an issue", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"));
-                    });
-                }
+                ui.horizontal_wrapped(|ui| {
+                    link(ui, "kubedog.eaglet.nl", "https://kubedog.eaglet.nl/");
+                    link(ui, "GitHub", env!("CARGO_PKG_REPOSITORY"));
+                    link(ui, "Report an issue", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"));
+                });
             });
         });
         self.settings_update(ui);
@@ -588,48 +585,42 @@ impl KubedogApp {
             kv(ui, "Settings file", prefs_path().map(|p| clusters::short_path(&p.to_string_lossy())).unwrap_or_default());
         });
         ui.add_space(8.0);
-        if !self.airgapped() {
-            ui.horizontal_wrapped(|ui| {
-                link(ui, "Apache 2.0 license", concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/LICENSE"));
-                link(ui, "Third-party credits", concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/THIRD-PARTY.md"));
-            });
-        } else {
-            hint(ui, "Apache 2.0 license · See THIRD-PARTY.md for third-party credits.");
-        }
-        if !self.airgapped() {
-            ui.add_space(14.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.find_label(RichText::new("More from EagletLabs").size(z(15.0)).strong());
-                link(ui, "eaglet.nl", "https://eaglet.nl/");
-            });
-            ui.add_space(4.0);
-            let projects = [
-                ("Fileflop", include_bytes!("../../assets/icons/fileflop.png").as_slice(), "https://fileflop.eaglet.nl/", "Manage files on your server from a web browser."),
-                ("Transflop", include_bytes!("../../assets/icons/transflop.png").as_slice(), "https://transflop.eaglet.nl/", "Share files, send one-time notes and request uploads."),
-            ];
-            let project = |ui: &mut Ui, (name, png, url, description)| {
-                card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        project_logo(ui, name, png, url);
-                        ui.add_space(4.0);
-                        ui.vertical(|ui| {
-                            link::address(ui, name, url, true, link::Style::new(16.0));
-                            hint(ui, description);
-                        });
+        ui.horizontal_wrapped(|ui| {
+            link(ui, "Apache 2.0 license", concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/LICENSE"));
+            link(ui, "Third-party credits", concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/THIRD-PARTY.md"));
+        });
+        ui.add_space(14.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.find_label(RichText::new("More from EagletLabs").size(z(15.0)).strong());
+            link(ui, "eaglet.nl", "https://eaglet.nl/");
+        });
+        ui.add_space(4.0);
+        let projects = [
+            ("Fileflop", include_bytes!("../../assets/icons/fileflop.png").as_slice(), "https://fileflop.eaglet.nl/", "Manage files on your server from a web browser."),
+            ("Transflop", include_bytes!("../../assets/icons/transflop.png").as_slice(), "https://transflop.eaglet.nl/", "Share files, send one-time notes and request uploads."),
+        ];
+        let project = |ui: &mut Ui, (name, png, url, description)| {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    project_logo(ui, name, png, url);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        link::address(ui, name, url, true, link::Style::new(16.0));
+                        hint(ui, description);
                     });
                 });
-            };
-            if ui.available_width() >= u(680.0) {
-                ui.columns(2, |cols| {
-                    for (col, item) in cols.iter_mut().zip(projects) {
-                        project(col, item);
-                    }
-                });
-            } else {
-                project(ui, projects[0]);
-                ui.add_space(6.0);
-                project(ui, projects[1]);
-            }
+            });
+        };
+        if ui.available_width() >= u(680.0) {
+            ui.columns(2, |cols| {
+                for (col, item) in cols.iter_mut().zip(projects) {
+                    project(col, item);
+                }
+            });
+        } else {
+            project(ui, projects[0]);
+            ui.add_space(6.0);
+            project(ui, projects[1]);
         }
     }
 }
