@@ -708,6 +708,17 @@ mod tests {
     }
 
     #[test]
+    fn overview_grafana_tile_opens_all_nodes() {
+        let mut app = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        app.view = View::Observatory;
+        app.grafana.sel = Some(("demo-cluster".into(), "worker-1".into()));
+        app.set_view(View::ClusterOverview);
+        app.open_page((View::Observatory, None));
+        assert_eq!(app.view, View::Observatory);
+        assert!(app.grafana.sel.is_none());
+    }
+
+    #[test]
     fn layout_helpers() {
         assert_eq!(columns_for(1500.0, 170.0, 14.0, 6), 6);
         assert_eq!(columns_for(1300.0, 150.0, 12.0, 9), 5);

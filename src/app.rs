@@ -2504,6 +2504,10 @@ impl KubedogApp {
 
     /// The page behind an overview's tile, sorted by its column (highest first) if it names one.
     fn open_page(&mut self, (view, sort): dash::Page) {
+        if view == View::Observatory {
+            self.mon_open(monitoring::Tab::Nodes);
+            return;
+        }
         self.set_view(view);
         if let Some(col) = sort {
             self.sort = (Some(col.to_string()), false);
