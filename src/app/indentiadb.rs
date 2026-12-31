@@ -9,7 +9,7 @@
 use super::pg::PgId;
 use super::redis::{self, judge::Svc};
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod config;
 mod end;
@@ -508,7 +508,7 @@ fn check_target(
 }
 
 /// Asks each pod (six at most), without a login, for what it tells anyone.
-fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
+fn fetch(k: &Kubectl, f: &Found, ticket: &Weak<()>) -> Result<String, String> {
     let id = &f.id;
     let can = askable(f);
     let asked: Vec<&&Pod> = can.iter().take(6).collect();
@@ -538,9 +538,15 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
                         })
                     };
                     verify()?;
+                    if ticket.upgrade().is_none() {
+                        return Err("Access ended.".into());
+                    }
                     let port = p.api.http.ok_or("No graph API")?;
                     let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{}", p.p.name), port)?;
                     verify()?;
+                    if ticket.upgrade().is_none() {
+                        return Err("Access ended.".into());
+                    }
                     let base = format!("{}://{}:{port}", if p.api.https { "https" } else { "http" }, p.p.name);
                     login::get(&login::Auth::None, &base, &t, &["/_license", "/ready", "/metrics"].map(String::from), None)
                 })
@@ -603,7 +609,24 @@ struct ModelStamp {
     now: i64,
 }
 
+// Only this cache owns a strong ticket. Dropping a reading also cancels pending
+// checks and prevents a delayed reply from recreating it, even after re-consent.
+#[derive(Default)]
+struct Reading {
+    ticket: Arc<()>,
+    answer: login::Served,
+}
+
+fn same_targets(a: &Found, b: &Found) -> bool {
+    a.id == b.id
+        && a.pods.len() == b.pods.len()
+        && a.pods.iter().zip(&b.pods).all(|(p, q)| {
+            p.uid == q.uid && p.p.name == q.p.name && p.api == q.api && p.owner == q.owner
+        })
+}
+
 pub(super) struct Cache {
+    readings: HashMap<String, Reading>,
     inputs: [Stamp; 4],
     instances: Arc<Vec<Arc<Found>>>,
     models: HashMap<Id, (ModelStamp, Arc<Model>)>,
@@ -661,9 +684,22 @@ impl KubedogApp {
         );
         let mut caches = self.idb_cache.borrow_mut();
         caches.retain(|c, _| self.active.contains(c));
+        let mut readings = HashMap::new();
+        if let Some(mut old) = caches.remove(ctx) {
+            for f in instances.iter() {
+                let key = Self::idb_key(&f.id);
+                if let Some(r) = old.readings.remove(&key) {
+                    if self.login_allowed(&key) && old.instances.iter().any(|o| same_targets(o, f))
+                    {
+                        readings.insert(key, r);
+                    }
+                }
+            }
+        }
         caches.insert(
             ctx.into(),
             Cache {
+                readings,
                 inputs,
                 instances: instances.clone(),
                 models: HashMap::new(),
@@ -771,12 +807,18 @@ impl KubedogApp {
     fn idb_model(&self, instance: Arc<Found>) -> Arc<Model> {
         let id = &instance.id;
         let key = Self::idb_key(id);
+        let answer = self
+            .idb_cache
+            .borrow()
+            .get(&id.ctx)
+            .and_then(|c| c.readings.get(&key))
+            .and_then(|r| r.answer.fetched);
         let stamp = ModelStamp {
             inputs: [Kind::ConfigMaps, Kind::Services].map(|k| self.idb_stamp(&id.ctx, k)),
-            answer: self.served.get(&key).and_then(|s| s.fetched),
+            answer,
             allowed: self.login_allowed(&key),
             // Expiry and recent restarts change with the clock, even without a watch update.
-            now: if self.served.contains_key(&key)
+            now: if answer.is_some()
                 || instance.pods.iter().any(|p| p.stopped.is_some())
             {
                 kube::now_secs()
@@ -802,7 +844,12 @@ impl KubedogApp {
 
     fn build_idb_model(&self, mut f: Found) -> Model {
         let key = Self::idb_key(&f.id);
-        let s = self.served.get(&key);
+        let cache = self.idb_cache.borrow();
+        let s = cache
+            .get(&f.id.ctx)
+            .and_then(|c| c.readings.get(&key))
+            .filter(|_| self.login_allowed(&key))
+            .map(|r| &r.answer);
         let trail: &[(i64, Value)] = s.map(|s| &s.trail[..]).unwrap_or(&[]);
         let data = s.and_then(|s| s.data.clone());
         let licence = data.as_ref().and_then(|d| judge::licence(&d["licence"]));
@@ -883,6 +930,85 @@ impl KubedogApp {
         }
     }
 
+    pub(super) fn idb_revalidate(&self, ctx: &str) {
+        if self
+            .idb_cache
+            .borrow()
+            .get(ctx)
+            .is_some_and(|c| !c.readings.is_empty())
+        {
+            self.idbs(ctx);
+        }
+    }
+
+    pub(super) fn idb_revoke(&mut self, key: &str) {
+        for cache in self.idb_cache.get_mut().values_mut() {
+            if cache.readings.remove(key).is_some() {
+                cache.models.clear();
+            }
+        }
+    }
+
+    fn idb_begin(&mut self, ctx: &str, key: &str, force: bool, interval: u64) -> Option<Weak<()>> {
+        if !self.login_allowed(key) {
+            return None;
+        }
+        let cache = self.idb_cache.get_mut().get_mut(ctx)?;
+        let r = cache.readings.entry(key.into()).or_default();
+        if r.answer.loading
+            || (!force
+                && r.answer
+                    .fetched
+                    .is_some_and(|t| t.elapsed().as_secs() < interval))
+        {
+            return None;
+        }
+        r.answer.loading = true;
+        r.ticket = Arc::new(());
+        Some(Arc::downgrade(&r.ticket))
+    }
+
+    pub(super) fn idb_answer(
+        &mut self,
+        ctx: &str,
+        key: &str,
+        ticket: &Weak<()>,
+        result: &Result<String, String>,
+    ) {
+        self.idb_revalidate(ctx);
+        if !self.login_allowed(key) || !self.active.iter().any(|c| c == ctx) {
+            return;
+        }
+        let Some(r) = self
+            .idb_cache
+            .get_mut()
+            .get_mut(ctx)
+            .and_then(|c| c.readings.get_mut(key))
+        else {
+            return;
+        };
+        if r.answer.loading && ticket.ptr_eq(&Arc::downgrade(&r.ticket)) {
+            Self::record_reading(&mut r.answer, key, result);
+        }
+    }
+
+    fn ask_idb(&mut self, f: Arc<Found>, force: bool, interval: u64) {
+        let ctx = f.id.ctx.clone();
+        let key = Self::idb_key(&f.id);
+        let Some(ticket) = self.idb_begin(&ctx, &key, force, interval) else {
+            return;
+        };
+        self.spawn(move |k| {
+            let result = fetch(k, &f, &ticket);
+            Msg::Idb {
+                ctx,
+                key,
+                ticket,
+                result,
+            }
+        });
+    }
+
     fn idb_current(&self, ctx: &str) -> bool {
         let key = Self::list_key(ctx, Kind::Pods);
         self.active.iter().any(|c| c == ctx)
@@ -905,8 +1031,10 @@ impl KubedogApp {
             let Some(all) = std::env::var("KUBEDOG_SHOT_IDB").ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
             for f in open.map(|f| vec![f]).unwrap_or_else(|| self.idb_shown()) {
                 let key = Self::idb_key(&f.id);
-                if all[&f.id.name].is_object() && !self.served.contains_key(&key) {
-                    self.on_served(&key, &Ok(all[&f.id.name].to_string()));
+                if all[&f.id.name].is_object() {
+                    if let Some(ticket) = self.idb_begin(&f.id.ctx, &key, false, u64::MAX) {
+                        self.idb_answer(&f.id.ctx, &key, &ticket, &Ok(all[&f.id.name].to_string()));
+                    }
                 }
             }
             return;
@@ -914,7 +1042,7 @@ impl KubedogApp {
         if self.idb_sel.is_some() {
             let Some(f) = open else { return };
             if self.idb_current(&f.id.ctx) && !askable(&f).is_empty() {
-                self.serve(&Self::idb_key(&f.id), force, move |k| fetch(k, &f));
+                self.ask_idb(f, force, 15);
             }
             return;
         }
@@ -930,11 +1058,15 @@ impl KubedogApp {
             .take(FRONT_MAX)
             .collect::<Vec<_>>()
         {
-            let key = Self::idb_key(&f.id);
-            let busy = self.served.iter().filter(|(k, s)| k.starts_with("idb|") && s.loading).count();
-            let recent = self.served.get(&key).map(|s| s.loading || s.fetched.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false)).unwrap_or(false);
-            if busy < FRONT_BUSY && (!recent || force) {
-                self.serve(&key, force, move |k| fetch(k, &f));
+            let busy = self
+                .idb_cache
+                .borrow()
+                .values()
+                .flat_map(|c| c.readings.values())
+                .filter(|r| r.answer.loading)
+                .count();
+            if busy < FRONT_BUSY {
+                self.ask_idb(f, force, 30);
             }
         }
     }
@@ -1162,8 +1294,11 @@ mod tests {
         assert_eq!(allowed[0].pods[0].p.name, "db-0");
         a.screenshot = None;
         a.prefs.logins = vec![key(&p)];
-        a.on_served(
+        let ticket = a.idb_begin("c", &key(&p), true, 0).unwrap();
+        a.idb_answer(
+            "c",
             &key(&p),
+            &ticket,
             &Ok(json!({"licence":{"type":"trial"}}).to_string()),
         );
         for f in groups.iter().cloned() {
@@ -1289,7 +1424,8 @@ mod tests {
                 (200, "indentiagraph_queries_total 5".into()),
             ],
         )]);
-        a.on_served(&key, &Ok(d.to_string()));
+        let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+        a.idb_answer("c", &key, &ticket, &Ok(d.to_string()));
         let m = a.idb_model(f.clone());
         assert_eq!(m.services.as_ref().unwrap().len(), 1);
         assert!(m
@@ -1453,5 +1589,76 @@ mod tests {
         .unwrap();
         a.handle_messages();
         assert!(!a.idb_current("c") && a.idbs("c").is_empty());
+    }
+
+    #[test]
+    fn replacement_drops_answers_and_history() {
+        let mut a = sample(vec![db("db-0", "StatefulSet", "db")]);
+        let f = a.idbs("c")[0].clone();
+        let key = KubedogApp::idb_key(&f.id);
+        a.screenshot = None;
+        a.prefs.logins.push(key.clone());
+        let reply = Ok(
+            json!({"licence":{"type":"trial","days_remaining":-1},"open":true,"queries":2})
+                .to_string(),
+        );
+        let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+        a.idb_answer("c", &key, &ticket, &reply);
+        let late = a.idb_begin("c", &key, true, 0).unwrap();
+        assert!(a.idb_model(f.clone()).licence.is_some());
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        list.items[0]["metadata"]["uid"] = json!("replacement");
+        list.items[0]["spec"]["containers"][0]["ports"] =
+            json!([{"name":"es","containerPort":9200}]);
+        list.gen += 1;
+        let current = a.idbs("c")[0].clone();
+        assert!(askable(&current).is_empty());
+        a.idb_answer("c", &key, &late, &reply);
+        assert!(late.upgrade().is_none());
+        let m = a.idb_model(current);
+        assert!(m.allowed && m.licence.is_none() && m.data.is_none() && m.rates.is_empty());
+    }
+
+    #[test]
+    fn endpoint_reconnect_and_revocation_cancel_old_reads() {
+        let pod = db("db-0", "StatefulSet", "db");
+        let mut a = sample(vec![pod.clone()]);
+        let f = a.idbs("c")[0].clone();
+        let key = KubedogApp::idb_key(&f.id);
+        a.screenshot = None;
+        a.prefs.logins.push(key.clone());
+        let first = a.idb_begin("c", &key, true, 0).unwrap();
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        list.items[0]["spec"]["containers"][0]["ports"] =
+            json!([{"name":"https","containerPort":8443}]);
+        list.gen += 1;
+        a.idb_revalidate("c");
+        assert!(first.upgrade().is_none());
+        let second = a.idb_begin("c", &key, true, 0).unwrap();
+        a.idb_revoke(&key);
+        assert!(second.upgrade().is_none());
+        let third = a.idb_begin("c", &key, true, 0).unwrap();
+        a.reset_idb("c");
+        assert!(third.upgrade().is_none());
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::Pods),
+            ListState {
+                items: vec![pod],
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        let fresh = a.idbs("c")[0].clone();
+        let current = a.idb_begin("c", &key, true, 0).unwrap();
+        a.idb_answer("c", &key, &third, &Ok("{}".into()));
+        assert!(a.idb_model(fresh.clone()).data.is_none());
+        a.idb_answer("c", &key, &current, &Ok("{}".into()));
+        assert!(a.idb_model(fresh).data.is_some());
     }
 }

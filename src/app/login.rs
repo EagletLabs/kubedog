@@ -217,6 +217,9 @@ impl KubedogApp {
             self.prefs.logins.push(key.to_string());
         } else {
             self.served.remove(key);
+            if key.starts_with("idb|") {
+                self.idb_revoke(key);
+            }
         }
         self.save();
     }
@@ -241,7 +244,13 @@ impl KubedogApp {
     }
 
     pub(super) fn on_served(&mut self, key: &str, result: &Result<String, String>) -> bool {
-        if !key.starts_with("es|") && !key.starts_with("pulsar|") && !key.starts_with("silo|") && !key.starts_with("vllm|") && !key.starts_with("redis|") && !key.starts_with("idb|") && !key.starts_with("dex|") {
+        if !key.starts_with("es|")
+            && !key.starts_with("pulsar|")
+            && !key.starts_with("silo|")
+            && !key.starts_with("vllm|")
+            && !key.starts_with("redis|")
+            && !key.starts_with("dex|")
+        {
             return false;
         }
         // Logged out while it was being read.
@@ -250,6 +259,11 @@ impl KubedogApp {
             return true;
         }
         let s = self.served.entry(key.to_string()).or_default();
+        Self::record_reading(s, key, result);
+        true
+    }
+
+    pub(super) fn record_reading(s: &mut Served, key: &str, result: &Result<String, String>) {
         s.loading = false;
         s.fetched = Some(Instant::now());
         match result.as_ref().map_err(|e| e.clone()).and_then(|t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string())) {
@@ -270,7 +284,6 @@ impl KubedogApp {
             }
             Err(e) => s.error = Some(e),
         }
-        true
     }
 
     /// Start a read if it's due. `f` runs on its own thread.

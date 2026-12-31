@@ -1406,6 +1406,12 @@ impl KubedogApp {
                 self.kept_known_save(ctx);
             }
         }
+        if matches!(
+            kind,
+            Kind::Pods | Kind::ReplicaSets | Kind::Deployments | Kind::StatefulSets
+        ) {
+            self.idb_revalidate(ctx);
+        }
         if kind == Kind::Pods
             && self.connected
             && powers::power_of(self.view) == Some("indentiadb")
@@ -1889,6 +1895,12 @@ impl KubedogApp {
                 Msg::Text { key, result } if self.on_cluster_text(&key, &result) => {}
                 Msg::Text { key, result } if self.on_custom_text(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pg_text(&key, &result) => {}
+                Msg::Idb {
+                    ctx,
+                    key,
+                    ticket,
+                    result,
+                } => self.idb_answer(&ctx, &key, &ticket, &result),
                 Msg::Text { key, result } if self.on_served(&key, &result) => {}
                 Msg::Text { key, result } if self.on_rights(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pod(&key, &result) => {}

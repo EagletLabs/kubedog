@@ -88,6 +88,7 @@ impl KubedogApp {
         self.live.retain(|k, _| k.split('|').nth(1) != Some(ctx));
         self.live_front.retain(|k, _| k.split('|').nth(1) != Some(ctx));
         self.live_off.retain(|k, _| k.split('|').nth(1) != Some(ctx));
+        self.reset_idb(ctx);
         self.lists.retain(|k, _| k.split('|').nth(1) != Some(ctx));
         self.helm.remove(&format!("helm|{ctx}"));
         // What the superpowers asked of it ("kind|cluster" or "kind|cluster|namespace"): asked again when it's back.

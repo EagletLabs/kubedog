@@ -606,6 +606,12 @@ pub enum Msg {
     ToolsReady { ctx:String, ns:String, name:String, image:String, session:std::sync::mpsc::Sender<std::sync::Arc<std::sync::atomic::AtomicBool>> },
     /// A Grafana's answer (grafana::Answer) for a cluster, and what it was asked with.
     Grafana { ctx: String, binding: String, what: Box<dyn std::any::Any + Send> },
+    Idb {
+        ctx: String,
+        key: String,
+        ticket: std::sync::Weak<()>,
+        result: Result<String, String>,
+    },
     Contexts(Result<(Vec<ContextInfo>, Option<String>), String>),
     List {
         key: String,
