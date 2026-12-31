@@ -677,6 +677,37 @@ mod tests {
     }
 
     #[test]
+    fn overview_tiles_sort_by_hidden_columns() {
+        let ctx = egui::Context::default();
+        let mut app = KubedogApp::new(ctx.clone(), Some("none".into()));
+        app.load_demo();
+        let nodes = &mut app.metrics.entry("demo-cluster".into()).or_default().nodes;
+        nodes.insert("control-plane".into(), (200.0, 300.0));
+        nodes.insert("worker-1".into(), (100.0, 100.0));
+        // Make the normal event older so Last Seen descending would put it first.
+        let key = KubedogApp::list_key("demo-cluster", Kind::Events);
+        app.lists.get_mut(&key).unwrap().rows[1].cells[5].sort = SortKey::Num(120.0);
+        for (kind, column, first) in [
+            (Kind::Nodes, "CPU Usage", "control-plane"),
+            (Kind::Nodes, "Memory Usage", "control-plane"),
+            (Kind::Events, "Type", "e1"),
+        ] {
+            app.prefs
+                .columns
+                .insert(format!("{kind:?}"), vec![kind.columns()[0].into()]);
+            assert!(!app.column_on(kind, column));
+            app.open_page((View::Resource(kind), Some(column)));
+            let mut out = ctx.run_ui(Default::default(), |ui| app.resource_view(ui, kind));
+            out.textures_delta.clear();
+            assert_eq!(
+                app.list_cache.as_ref().unwrap().rows[0].1.name,
+                first,
+                "{column}"
+            );
+        }
+    }
+
+    #[test]
     fn layout_helpers() {
         assert_eq!(columns_for(1500.0, 170.0, 14.0, 6), 6);
         assert_eq!(columns_for(1300.0, 150.0, 12.0, 9), 5);

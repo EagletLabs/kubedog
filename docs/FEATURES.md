@@ -44,6 +44,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it.
   Pod, deployment and warning counts follow the selected namespaces. CPU and memory open the nodes with
   the busiest first, warnings open Events with the warnings first.
+  The order applies even when the column is hidden.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
   - CPU and memory bars, a filter box and sorting.

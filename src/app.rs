@@ -5487,7 +5487,13 @@ impl KubedogApp {
         });
 
         let default_sort = if kind == Kind::Events { "Last Seen" } else { "Name" };
-        let sort_col = self.sort.0.clone().filter(|c| layout.contains(&c.as_str())).unwrap_or_else(|| default_sort.to_string());
+        // A tile can sort by a column the user has hidden.
+        let sort_col = self
+            .sort
+            .0
+            .clone()
+            .filter(|c| layout.contains(&c.as_str()) || all_cols.contains(&c.as_str()))
+            .unwrap_or_else(|| default_sort.to_string());
         let asc = self.sort.1;
         let has_usage = all_cols.contains(&"CPU Usage");
         // Everything the filtered, sorted rows depend on.
