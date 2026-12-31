@@ -233,6 +233,19 @@ impl KubedogApp {
         let nodes = self.rows_all(Kind::Nodes).unwrap_or_default();
         let pods = self.rows_all(Kind::Pods).unwrap_or_default();
         let events = self.rows_all(Kind::Events).unwrap_or_default();
+        // A refused read also sets fetched. Only call it quiet once every shown cluster answered.
+        let event_note = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .find_map(|c| match self.lists.get(&Self::list_key(c, Kind::Events)) {
+                Some(l) if l.error.as_deref().is_some_and(is_refusal) => {
+                    Some("your account can't see Events")
+                }
+                Some(l) if l.error.is_some() => Some("Events couldn't be read"),
+                Some(l) if l.fetched.is_some() => None,
+                _ => Some("Loading events…"),
+            });
         let deps = self.rows_all(Kind::Deployments).unwrap_or_default();
         let status = |r: &Row| r.cells.get(1).map(|c| c.text.clone()).unwrap_or_default();
         let running = pods.iter().filter(|(_, r)| status(r) == "Running").count();
@@ -285,6 +298,14 @@ impl KubedogApp {
             (View::Resource(Kind::Nodes), Some("Memory Usage")),
             (View::Resource(Kind::Events), Some("Type")),
         ];
+        if let Some(note) = event_note {
+            tiles[5] = (
+                "Warnings, last hour",
+                "–".into(),
+                note.into(),
+                TEXT_SUBTLE(),
+            );
+        }
         if refused {
             pages[3].0 = View::Resource(Kind::Pods);
             pages[4].0 = View::Resource(Kind::Pods);
@@ -436,7 +457,8 @@ impl KubedogApp {
         groups.sort_by(|a, b| a.5.partial_cmp(&b.5).unwrap_or(std::cmp::Ordering::Equal));
         if groups.is_empty() {
             empty_box(ui, 90.0, |ui| {
-                ui.label(RichText::new(if events.is_empty() { "Loading events…" } else { "No warning events. All quiet." }).size(z(14.5)).color(TEXT_SUBTLE()));
+                let note = event_note.unwrap_or("No warning events. All quiet.");
+                ui.label(RichText::new(note).size(z(14.5)).color(TEXT_SUBTLE()));
             });
         } else {
             card(ui, |ui| {
@@ -728,6 +750,34 @@ mod tests {
         app.go_forward();
         assert_eq!(app.view, View::Resource(Kind::Events));
         assert_eq!(app.sort, (Some("Type".into()), false));
+    }
+
+    #[test]
+    fn overview_empty_events_follow_the_read_state() {
+        let ctx = egui::Context::default();
+        let mut app = KubedogApp::new(ctx.clone(), Some("none".into()));
+        app.load_demo();
+        app.ns_filter = Some("kube-system".into());
+        let key = KubedogApp::list_key("demo-cluster", Kind::Events);
+        for (fetched, error, expected) in [
+            (true, None, "No warning events. All quiet."),
+            (false, None, "Loading events…"),
+            (true, Some("Forbidden"), "your account can't see Events"),
+            (true, Some("timeout"), "Events couldn't be read"),
+        ] {
+            let list = app.lists.get_mut(&key).unwrap();
+            list.fetched = fetched.then(Instant::now);
+            list.error = error.map(String::from);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                app.cluster_dashboard(ui, &mut None, &mut None);
+            });
+            out.textures_delta.clear();
+            let shown = out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected));
+            assert!(shown, "{expected}");
+        }
     }
 
     #[test]
