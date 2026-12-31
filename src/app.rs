@@ -135,6 +135,7 @@ mod cloud;
 mod feed;
 mod netmap;
 mod storage;
+mod swipe;
 mod terminal;
 use crate::resources::{self, Cell, Kind, SortKey, Tone, GROUPS};
 use crate::theme::*;
@@ -259,6 +260,31 @@ struct ListState {
     early: Option<Early>,
     /// How the list was last read, for Settings.
     took: Option<kube::ListHow>,
+    /// The namespaces it was last read in, one by one; None when it was asked of the whole cluster at once.
+    by_ns: Option<NsRead>,
+}
+
+/// A list read namespace by namespace: where it was asked, and what went wrong where. The list itself has no
+/// error as long as one namespace could be read.
+#[derive(Default)]
+pub(crate) struct NsRead {
+    names: Vec<String>,
+    failed: Vec<(String, String)>,
+    /// Only the context's own namespace was asked, as the account may not read or name the others.
+    own_only: bool,
+}
+
+impl NsRead {
+    /// What reading one namespace gave, in place of what it gave before.
+    fn note(&mut self, ns: &str, error: Option<&String>) {
+        self.failed.retain(|f| f.0 != ns);
+        if !self.names.iter().any(|n| n == ns) {
+            self.names.push(ns.to_string());
+        }
+        if let Some(e) = error {
+            self.failed.push((ns.to_string(), e.clone()));
+        }
+    }
 }
 
 impl ListState {
@@ -338,6 +364,7 @@ struct ListCache {
 struct Nav {
     view: View,
     selected: Option<Selected>,
+    sort: (Option<String>, bool),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -821,6 +848,7 @@ pub struct KubedogApp {
     tab: Tab,
     yaml: HashMap<String, (bool, Result<String, String>)>,
     yaml_edit: Option<(String, String)>,
+    swipe: swipe::Swipe,
     events: HashMap<String, (bool, Result<Vec<Value>, String>)>,
     reveal_secrets: bool,
     /// Secret values the person clicked to reveal (key: object + data key).
@@ -1007,6 +1035,7 @@ impl KubedogApp {
             tab: Tab::Overview,
             yaml: HashMap::new(),
             yaml_edit: None,
+            swipe: Default::default(),
             events: HashMap::new(),
             reveal_secrets: false,
             revealed: HashSet::new(),
@@ -1253,11 +1282,12 @@ impl KubedogApp {
             if let Some(patterns) = limited {
                 let began = Instant::now();
                 let mut bytes = None;
+                let mut by_ns = None;
                 let result = if kind == Kind::Namespaces {
                     let may = reach.may_list_namespaces(k, &ctx);
                     limited_namespace_items(k, &ctx, &patterns, may)
                 } else if kind.namespaced() {
-                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, direct)).map(|(items, b)| {
+                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, direct, by_ns.insert(NsRead { own_only: reach.set.is_none(), ..Default::default() }))).map(|(items, b)| {
                         bytes = Some(b);
                         items
                     })
@@ -1276,13 +1306,13 @@ impl KubedogApp {
                 // How long it took is said in Doctor for these too. Nothing is followed from here.
                 let ms = (began.elapsed().as_millis() as u64).max(1);
                 let how = bytes.filter(|_| result.is_ok()).map(|bytes| kube::ListHow { rv: None, first_ms: ms, all_ms: ms, bytes });
-                return Msg::List { key, result, rows, how };
+                return Msg::List { key, result, rows, how, by_ns };
             }
             // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
             if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
                 let result = if kind == Kind::CustomResourceDefinitions { Ok(crds::discovered(k, &ctx)) } else { Err(scope::refusal(kind.resource())) };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, result, rows, how: None };
+                return Msg::List { key, result, rows, how: None, by_ns: None };
             }
             // Secrets are asked without their values (see secrets.rs).
             let [o, how] = secrets::output(kind);
@@ -1345,6 +1375,7 @@ impl KubedogApp {
             if result.is_err() {
                 how = None;
             }
+            let mut by_ns = None;
             // No right to list across namespaces: read the namespaces this account can see
             // (OpenShift lists them as projects), else the context's own namespace.
             if let Err(e) = &result {
@@ -1358,17 +1389,22 @@ impl KubedogApp {
                     } else if kind == Kind::CustomResourceDefinitions {
                         result = Ok(crds::discovered(k, &ctx));
                     } else if kind.namespaced() {
+                        let own_only = visible.is_none();
                         let tried = visible.map(|mut v| {
                             v.truncate(60);
-                            get_in_namespaces(k, &ctx, kind, &v)
+                            get_in_namespaces(k, &ctx, kind, &v, by_ns.insert(NsRead::default()))
                         });
                         result = match tried {
                             Some(Ok(items)) => Ok(items),
                             _ => {
                                 args.retain(|a| a != "--all-namespaces");
                                 args.push("-n".into());
-                                args.push(fallback_ns);
-                                k.run(&args).and_then(|j| secrets::items(kind, &j))
+                                args.push(fallback_ns.clone());
+                                let own = k.run(&args).and_then(|j| secrets::items(kind, &j));
+                                let by_ns = by_ns.get_or_insert_default();
+                                by_ns.own_only = own_only;
+                                by_ns.note(&fallback_ns, own.as_ref().err());
+                                own
                             }
                         };
                     }
@@ -1377,7 +1413,7 @@ impl KubedogApp {
             let rows = result.as_ref().ok().map(|items| {
                 Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>
             });
-            Msg::List { key, result, rows, how }
+            Msg::List { key, result, rows, how, by_ns }
         });
     }
 
@@ -1793,7 +1829,7 @@ impl KubedogApp {
                 }
                 // A cluster put aside in the sidebar: what was still on its way is dropped.
                 Msg::List { ref key, .. } | Msg::ListEarly { ref key, .. } if self.key_is_aside(key) => {}
-                Msg::List { key, result, rows, how } => {
+                Msg::List { key, result, rows, how, by_ns } => {
                     let kind = kind_from_key(&key);
                     let ctx = key.split('|').nth(1).unwrap_or("").to_string();
                     let st = self.lists.entry(key.clone()).or_default();
@@ -1801,6 +1837,7 @@ impl KubedogApp {
                     st.gen += 1;
                     st.fetched = Some(Instant::now());
                     st.early = None;
+                    st.by_ns = by_ns;
                     // Where a watch can go on from: only after a whole list, read the way a watch follows.
                     let mut from = None;
                     match result {
@@ -2499,6 +2536,18 @@ impl KubedogApp {
         Some(listed.clone())
     }
 
+    /// The page behind an overview's tile, sorted by its column (highest first) if it names one.
+    fn open_page(&mut self, (view, sort): dash::Page) {
+        if view == View::Observatory {
+            self.mon_open(monitoring::Tab::Nodes);
+            return;
+        }
+        self.set_view(view);
+        if let Some(col) = sort {
+            self.sort = (Some(col.to_string()), false);
+        }
+    }
+
     fn set_view(&mut self, v: View) {
         if self.view != v || self.selected.is_some() {
             self.navigate(v, None);
@@ -2994,13 +3043,13 @@ fn top_in_namespaces(k: &Kubectl, ctx: &str, names: &[String]) -> Result<String,
 }
 
 /// One kind of object from each of these namespaces, read side by side.
-fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Result<Vec<Value>, String> {
-    get_in_namespaces_how(k, ctx, kind, names, live::direct_for(k, ctx)).map(|x| x.0)
+fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], by_ns: &mut NsRead) -> Result<Vec<Value>, String> {
+    get_in_namespaces_how(k, ctx, kind, names, live::direct_for(k, ctx), by_ns).map(|x| x.0)
 }
 
 /// `direct`: each namespace's list by its path where the kind has one (never secrets).
-/// With the items: how many bytes kubectl gave for them.
-fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], direct: bool) -> Result<(Vec<Value>, u64), String> {
+/// With the items: how many bytes kubectl gave for them. `by_ns` gets each namespace's outcome.
+fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], direct: bool, by_ns: &mut NsRead) -> Result<(Vec<Value>, u64), String> {
     let results = read_namespaces(names, |ns| {
         let [o, how] = secrets::output(kind);
         let args: Vec<String> = vec!["--context".into(), ctx.into(), "-n".into(), ns.to_string(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
@@ -3009,7 +3058,8 @@ fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], d
     let mut items = vec![];
     let mut first_err = None;
     let (mut ok, mut bytes) = (0, 0);
-    for r in results {
+    for (ns, r) in names.iter().zip(results) {
+        by_ns.note(ns, r.as_ref().err());
         match r {
             Ok((mut v, b)) => {
                 ok += 1;
@@ -4182,10 +4232,11 @@ fn split(rows: &[Row], good: impl Fn(&Row) -> bool, good_label: &str, idle: impl
     v
 }
 
-/// A kind's health: title, a segmented bar and coloured counts.
-fn health_card(ui: &mut Ui, title: &str, parts: Option<Vec<(Color32, usize, String)>>) {
+/// A kind's health: title, a segmented bar and coloured counts. True when clicked, to open the kind's list.
+fn health_card(ui: &mut Ui, title: &str, parts: Option<Vec<(Color32, usize, String)>>) -> bool {
+    let under = ui.painter().add(egui::Shape::Noop);
     let h = 46.0 + 20.0 * parts.as_ref().map(|p| p.len()).unwrap_or(1).max(1) as f32;
-    ui.allocate_ui_with_layout(egui::vec2(206.0, h), Layout::top_down(Align::Min), |ui| {
+    let area = ui.allocate_ui_with_layout(egui::vec2(206.0, h), Layout::top_down(Align::Min), |ui| {
         ui.set_width(206.0);
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.label(RichText::new(title).size(z(17.0)).color(TEXT_DEFAULT()));
@@ -4224,7 +4275,13 @@ fn health_card(ui: &mut Ui, title: &str, parts: Option<Vec<(Color32, usize, Stri
                 }
             }
         }
-    });
+    }).response.rect;
+    // Over the labels, so a click on the text counts too.
+    let resp = ui.interact(area, ui.id().with(("health", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().set(under, egui::Shape::rect_filled(area.expand(6.0), CornerRadius::same(6), BG_HOVER()));
+    }
+    resp.on_hover_text(format!("Open {title}")).clicked()
 }
 
 fn dashed_rect(p: &egui::Painter, r: egui::Rect, color: Color32) {
@@ -4674,11 +4731,11 @@ impl KubedogApp {
             ui.set_height(22.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(2.0);
-                if chevron(ui, false, !self.forward.is_empty()).on_hover_text("Forward (⌘→ or the mouse's forward button)").clicked() {
+                if chevron(ui, false, !self.forward.is_empty()).on_hover_text(if cfg!(target_os = "macos") { "Forward (⌘→, a swipe to the left or the mouse's forward button)" } else { "Forward (Alt+→ or the mouse's forward button)" }).clicked() {
                     self.go_forward();
                 }
                 ui.add_space(10.0);
-                if chevron(ui, true, self.can_step_back()).on_hover_text(if cfg!(target_os = "macos") { "Back (⌘[, ⌘← or the mouse's back button)" } else { "Back (Alt+← or the mouse's back button)" }).clicked() {
+                if chevron(ui, true, self.can_step_back()).on_hover_text(if cfg!(target_os = "macos") { "Back (⌘[, ⌘←, a swipe to the right or the mouse's back button)" } else { "Back (Alt+← or the mouse's back button)" }).clicked() {
                     self.back_pressed();
                 }
                 drag_area(ui, ui.available_width(), 22.0);
@@ -4867,10 +4924,26 @@ impl KubedogApp {
 
     // ---------------- navigation ----------------
 
+    fn current_nav(&self) -> Nav {
+        Nav {
+            view: self.view,
+            selected: self.selected.clone(),
+            sort: self.sort.clone(),
+        }
+    }
+
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
         let view = self.keda_alias(view);
-        let cur = Nav { view: self.view, selected: self.selected.clone() };
-        let next = Nav { view, selected: selected.clone() };
+        let cur = self.current_nav();
+        let next = Nav {
+            view,
+            selected,
+            sort: if view == self.view {
+                self.sort.clone()
+            } else {
+                (None, true)
+            },
+        };
         if cur == next {
             return;
         }
@@ -4884,12 +4957,12 @@ impl KubedogApp {
 
     fn apply_nav(&mut self, nav: Nav) {
         self.why = None;
+        self.sort = nav.sort;
         if self.view != nav.view {
             self.custom_sel = None;
             if matches!(nav.view, View::Op(_)) && matches!(self.view, View::Op(_)) {
                 self.powers.sel = None;
             }
-            self.sort = (None, true);
             // Filter link on: one filter for every page except Nodes, which keeps its own.
             // Off: each page loses its filter when you leave it.
             let from_nodes = self.view == View::Resource(Kind::Nodes);
@@ -4984,7 +5057,7 @@ impl KubedogApp {
         }
     }
 
-    /// Back, the one and only: the ← on a page, Esc on an object, the mouse's back button, ⌘[ and ⌘←
+    /// Back, the one and only: the ← on a page, Esc on an object, the mouse's back button, a swipe, ⌘[ and ⌘←
     /// (Alt+← elsewhere), the menu and ‹. From an object to its list, out of a page within a page, else to
     /// where you came from. (The object isn't put in the way back, so pressing on doesn't go in circles.)
     fn back_pressed(&mut self) {
@@ -4992,11 +5065,14 @@ impl KubedogApp {
             return;
         }
         if self.selected.is_some() {
-            let list = Nav { view: self.view, selected: None };
+            let list = Nav {
+                selected: None,
+                ..self.current_nav()
+            };
             if self.back.last() == Some(&list) {
                 self.back.pop();
             }
-            self.forward.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.forward.push(self.current_nav());
             self.apply_nav(list);
         } else if self.sub_page().is_some() {
             self.close_sub();
@@ -5013,14 +5089,14 @@ impl KubedogApp {
 
     fn go_back(&mut self) {
         if let Some(n) = self.back.pop() {
-            self.forward.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.forward.push(self.current_nav());
             self.apply_nav(n);
         }
     }
 
     fn go_forward(&mut self) {
         if let Some(n) = self.forward.pop() {
-            self.back.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.back.push(self.current_nav());
             self.apply_nav(n);
         }
     }
@@ -5268,6 +5344,7 @@ impl KubedogApp {
                             // Test aid: draw the cluster-grouped namespace menu open for a screenshot.
                             if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_NSMENU").is_ok() {
                                 let at = ui.min_rect().left_bottom() + egui::vec2(0.0, 6.0);
+                                dropdown::mark_open(ui);
                                 egui::Area::new(egui::Id::new("shot-nsmenu")).fixed_pos(at).show(ui.ctx(), |ui| {
                                     Frame::popup(ui.style()).show(ui, |ui| {
                                         ui.set_width(240.0);
@@ -5344,6 +5421,7 @@ impl KubedogApp {
                     // Test aid: draw the menu open for a screenshot (changes go nowhere; nothing is saved).
                     if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_PICKER").is_ok() {
                         let mut he = self.prefs.hide_empty_columns;
+                        dropdown::mark_open(ui);
                         egui::Area::new(egui::Id::new("shot-picker")).pivot(egui::Align2::RIGHT_TOP).fixed_pos(b.rect.right_bottom() + egui::vec2(0.0, 4.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                             Frame::popup(ui.style()).show(ui, |ui| {
                                 let _ = columns::column_menu(ui, &order, |n| on.contains(n), changed, &mut he);
@@ -5469,7 +5547,13 @@ impl KubedogApp {
         });
 
         let default_sort = if kind == Kind::Events { "Last Seen" } else { "Name" };
-        let sort_col = self.sort.0.clone().filter(|c| layout.contains(&c.as_str())).unwrap_or_else(|| default_sort.to_string());
+        // A tile can sort by a column the user has hidden.
+        let sort_col = self
+            .sort
+            .0
+            .clone()
+            .filter(|c| layout.contains(&c.as_str()) || all_cols.contains(&c.as_str()))
+            .unwrap_or_else(|| default_sort.to_string());
         let asc = self.sort.1;
         let has_usage = all_cols.contains(&"CPU Usage");
         // Everything the filtered, sorted rows depend on.
@@ -6260,8 +6344,13 @@ impl KubedogApp {
     /// Cluster overview: health bars per kind, resource usage
     /// per context, nodes above a usage threshold.
     fn cluster_overview(&mut self, ui: &mut Ui) {
-        self.header(ui, false, None, false);
-        let ctxs = self.active.clone();
+        self.header(ui, true, None, false);
+        let ctxs: Vec<_> = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .cloned()
+            .collect();
         let rows_of = |s: &Self, k: Kind| -> Option<Vec<Row>> {
             let mut out = vec![];
             let mut any = false;
@@ -6284,6 +6373,7 @@ impl KubedogApp {
         let mut open_pick: Option<Selected> = None;
         let mut open_shell_for: Option<String> = None;
         let mut open_node: Option<String> = None;
+        let mut open_page: Option<dash::Page> = None;
         let mut open_grafana: Option<(String, String)> = None;
         self.page_scroll().show(ui, |ui| {
             ui.add_space(6.0);
@@ -6294,13 +6384,21 @@ impl KubedogApp {
                     let refused = ctxs.iter().all(|c| self.refused(c, k));
                     if refused { Some(vec![(TEXT_PLACEHOLDER(), 1, String::new())]) } else { p }
                 };
-                health_card(ui, "Nodes", no(Kind::Nodes, nodes.as_ref().map(|r| count_by(r, 0, &[("Ready", SUCCESS(), "Ready"), ("*", DANGER(), "Not Ready")]))));
-                health_card(ui, "Namespaces", no(Kind::Namespaces, nss.as_ref().map(|r| count_by(r, 0, &[("Active", SUCCESS(), "Active"), ("*", INFO(), "Terminating")]))));
-                health_card(ui, "Persistent Volumes", no(Kind::PersistentVolumes, pvs.as_ref().map(|r| count_by(r, 3, &[("Bound", SUCCESS(), "Bound"), ("Available", TEXT_SUBTLE(), "Available"), ("Released", WARNING(), "Released"), ("*", DANGER(), "Failed")]))));
+                if health_card(ui, "Nodes", no(Kind::Nodes, nodes.as_ref().map(|r| count_by(r, 0, &[("Ready", SUCCESS(), "Ready"), ("*", DANGER(), "Not ready")])))) {
+                    open_page = Some((View::Resource(Kind::Nodes), None));
+                }
+                if health_card(ui, "Namespaces", no(Kind::Namespaces, nss.as_ref().map(|r| count_by(r, 0, &[("Active", SUCCESS(), "Active"), ("*", INFO(), "Terminating")])))) {
+                    open_page = Some((View::Resource(Kind::Namespaces), None));
+                }
+                if health_card(ui, "Persistent Volumes", no(Kind::PersistentVolumes, pvs.as_ref().map(|r| count_by(r, 3, &[("Bound", SUCCESS(), "Bound"), ("Available", TEXT_SUBTLE(), "Available"), ("Released", WARNING(), "Released"), ("*", DANGER(), "Failed")])))) {
+                    open_page = Some((View::Resource(Kind::PersistentVolumes), None));
+                }
                 let stubs = ctxs.iter().any(|c| self.lists.get(&Self::list_key(c, Kind::CustomResourceDefinitions)).and_then(|l| l.items.first()).map(|o| o["kubedogStub"] == true).unwrap_or(false));
-                health_card(ui, if stubs { "Custom kinds" } else { "CRDs" }, crds.as_ref().map(|r| vec![(SUCCESS(), r.len(), if stubs { "Found" } else { "Active" }.to_string())]));
+                if health_card(ui, if stubs { "Custom kinds" } else { "CRDs" }, crds.as_ref().map(|r| vec![(SUCCESS(), r.len(), if stubs { "Found" } else { "Active" }.to_string())])) {
+                    open_page = Some((View::Resource(Kind::CustomResourceDefinitions), None));
+                }
             });
-            if let Some(p) = self.cluster_dashboard(ui, &mut open_node) {
+            if let Some(p) = self.cluster_dashboard(ui, &mut open_node, &mut open_page) {
                 open_pick = Some(p);
             }
             ui.add_space(26.0);
@@ -6466,6 +6564,9 @@ impl KubedogApp {
         if let Some(c) = open_shell_for {
             self.open_context_shell(&c);
         }
+        if let Some(p) = open_page {
+            self.open_page(p);
+        }
         if let Some(n) = open_node {
             self.open_hive(Some(n));
         }
@@ -6490,7 +6591,12 @@ impl KubedogApp {
     /// Workloads overview.
     fn workloads_overview(&mut self, ui: &mut Ui) {
         self.header(ui, true, None, false);
-        let ctxs = self.active.clone();
+        let ctxs: Vec<_> = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .cloned()
+            .collect();
         let ns = self.ns_filter.clone();
         let rows_of = |s: &Self, k: Kind| -> Option<Vec<(String, Row)>> {
             let mut out = vec![];
@@ -6512,26 +6618,43 @@ impl KubedogApp {
         let mut open: Option<Selected> = None;
         let events = rows_of(self, Kind::Events);
         let mut show_events = false;
+        let mut open_page: Option<dash::Page> = None;
         self.page_scroll().show(ui, |ui| {
             ui.add_space(6.0);
             ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(22.0, 16.0);
                 let p = pods.clone().map(|v| v.into_iter().map(|x| x.1).collect::<Vec<Row>>());
-                health_card(ui, "Pods", p.as_ref().map(|r| count_by(r, 1, &[("Running", SUCCESS(), "Running"), ("Completed", TEXT_SUBTLE(), "Completed"), ("Pending", WARNING(), "Pending"), ("ContainerCreating", INFO(), "Creating"), ("*", DANGER(), "Failing")])));
+                if health_card(ui, "Pods", p.as_ref().map(|r| count_by(r, 1, &[("Running", SUCCESS(), "Running"), ("Completed", TEXT_SUBTLE(), "Completed"), ("Pending", WARNING(), "Pending"), ("ContainerCreating", INFO(), "Creating"), ("*", DANGER(), "Failing")]))) {
+                    open_page = Some((View::Resource(Kind::Pods), None));
+                }
                 let ready = |r: &Row| -> bool { r.cells.first().map(|c| c.tone == Tone::Success).unwrap_or(false) };
-                health_card(ui, "Deployments", only(rows_of(self, Kind::Deployments)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle")));
-                health_card(ui, "ReplicaSets", only(rows_of(self, Kind::ReplicaSets)).map(|r| {
+                if health_card(ui, "Deployments", only(rows_of(self, Kind::Deployments)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle"))) {
+                    open_page = Some((View::Resource(Kind::Deployments), None));
+                }
+                if health_card(ui, "ReplicaSets", only(rows_of(self, Kind::ReplicaSets)).map(|r| {
                     split(&r, |x| x.cells.first().map(|c| c.text != "0").unwrap_or(false) && x.cells.get(2).map(|c| c.text.clone()) == x.cells.first().map(|c| c.text.clone()), "Running", |x| x.cells.first().map(|c| c.text == "0").unwrap_or(false), "Idle")
-                }));
-                health_card(ui, "DaemonSets", only(rows_of(self, Kind::DaemonSets)).map(|r| split(&r, |x| x.cells.get(1).map(|c| c.text.clone()) == x.cells.get(2).map(|c| c.text.clone()), "Running", |_| false, "")));
-                health_card(ui, "StatefulSets", only(rows_of(self, Kind::StatefulSets)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle")));
-                health_card(ui, "CronJobs", only(rows_of(self, Kind::CronJobs)).map(|r| {
+                })) {
+                    open_page = Some((View::Resource(Kind::ReplicaSets), None));
+                }
+                if health_card(ui, "DaemonSets", only(rows_of(self, Kind::DaemonSets)).map(|r| split(&r, |x| x.cells.get(1).map(|c| c.text.clone()) == x.cells.get(2).map(|c| c.text.clone()), "Running", |_| false, ""))) {
+                    open_page = Some((View::Resource(Kind::DaemonSets), None));
+                }
+                if health_card(ui, "StatefulSets", only(rows_of(self, Kind::StatefulSets)).map(|r| split(&r, |x| ready(x), "Running", |x| x.cells.get(1).map(|c| c.text == "0").unwrap_or(false), "Idle"))) {
+                    open_page = Some((View::Resource(Kind::StatefulSets), None));
+                }
+                if health_card(ui, "CronJobs", only(rows_of(self, Kind::CronJobs)).map(|r| {
                     split(&r, |x| x.cells.get(3).map(|c| c.text == "No").unwrap_or(false), "Scheduled", |x| x.cells.get(3).map(|c| c.text == "Yes").unwrap_or(false), "Suspended")
-                }));
-                health_card(ui, "Jobs", only(rows_of(self, Kind::Jobs)).map(|r| count_by(&r, 0, &[("Complete", TEXT_SUBTLE(), "Complete"), ("Running", SUCCESS(), "Running"), ("*", DANGER(), "Failed")])));
+                })) {
+                    open_page = Some((View::Resource(Kind::CronJobs), None));
+                }
+                if health_card(ui, "Jobs", only(rows_of(self, Kind::Jobs)).map(|r| count_by(&r, 0, &[("Complete", TEXT_SUBTLE(), "Complete"), ("Running", SUCCESS(), "Running"), ("*", DANGER(), "Failed")]))) {
+                    open_page = Some((View::Resource(Kind::Jobs), None));
+                }
             });
             ui.add_space(22.0);
-            health_card(ui, "Resource Quotas", only(rows_of(self, Kind::ResourceQuotas)).map(|r| vec![(SUCCESS(), r.len(), "Defined".to_string())]));
+            if health_card(ui, "Resource Quotas", only(rows_of(self, Kind::ResourceQuotas)).map(|r| vec![(SUCCESS(), r.len(), "Defined".to_string())])) {
+                open_page = Some((View::Resource(Kind::ResourceQuotas), None));
+            }
             ui.add_space(22.0);
             if let Some(s) = self.work_summary(ui) {
                 open = Some(s);
@@ -6660,6 +6783,9 @@ impl KubedogApp {
             ui.add_space(16.0);
         });
         self.threshold = new_threshold;
+        if let Some(p) = open_page {
+            self.open_page(p);
+        }
         if show_events {
             self.set_view(View::Resource(Kind::Events));
         }
@@ -8983,6 +9109,14 @@ impl eframe::App for KubedogApp {
                         ["click", a] => steps.extend([format!("m {a}"), format!("d {a}"), format!("u {a}")]),
                         // The wheel over a place: "wheel 600,400 -300" (points; less than 0 goes down the page).
                         ["wheel", a, dy] => steps.extend([format!("m {a}"), format!("w {a},{dy}")]),
+                        // Two fingers sideways: "swipe 600,400 150" (more than 0 goes back); "swiping" doesn't let go.
+                        [k @ ("swipe" | "swiping"), a, dx] => {
+                            steps.extend([format!("m {a}"), "swipe start".into()]);
+                            steps.extend((0..10).map(|_| format!("swipe {}", dx.parse::<f32>().unwrap_or(0.0) / 10.0)));
+                            if *k == "swipe" {
+                                steps.push_back("swipe end".into());
+                            }
+                        }
                         ["right", a] => steps.extend([format!("m {a}"), format!("s {a}"), format!("t {a}")]),
                         [k @ ("drag" | "hold"), a, b] => {
                             steps.extend([format!("m {a}"), format!("d {a}")]);
@@ -9006,7 +9140,10 @@ impl eframe::App for KubedogApp {
             let ready = self.frames > 60 && !self.is_loading();
             if ready && self.frames % 3 == 0 {
                 if let Some(step) = self.shot_mouse.as_mut().and_then(|q| q.pop_front()) {
-                    if let Some(dy) = step.strip_prefix("w ").and_then(|p| p.rsplit(',').next()).and_then(|d| d.parse::<f32>().ok()) {
+                    if let Some(s) = step.strip_prefix("swipe ") {
+                        let phase = match s { "start" => egui::TouchPhase::Start, "end" => egui::TouchPhase::End, _ => egui::TouchPhase::Move };
+                        raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(s.parse().unwrap_or(0.0), 0.0), phase, source: egui::MouseWheelSource::Trackpad, modifiers: Default::default() });
+                    } else if let Some(dy) = step.strip_prefix("w ").and_then(|p| p.rsplit(',').next()).and_then(|d| d.parse::<f32>().ok()) {
                         raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() });
                     } else if let Some((k, (x, y))) = step.split_once(' ').and_then(|(k, p)| Some((k.to_string(), p.split_once(',')?))) {
                         if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
@@ -9164,6 +9301,7 @@ impl eframe::App for KubedogApp {
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
         aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::Access | View::NetLab | View::NetReach | View::Releases | View::Autoscaling));
+        let page = ui.available_rect_before_wrap();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -9230,6 +9368,7 @@ impl eframe::App for KubedogApp {
         self.search_ui(&ctx);
         self.dialogs(&ctx);
         self.toasts_ui(&ctx);
+        self.swipe_ui(&ctx, page);
     }
 
     fn on_exit(&mut self) {

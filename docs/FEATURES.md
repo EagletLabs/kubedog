@@ -43,9 +43,15 @@ The short version is in the [README](../README.md). This is the whole list.
   - The colour also marks the node cards of Cluster > Overview (each cluster's nodes together), the cluster cards
     under Resource Usage, and the "can't list" notes above a list. Settings > Clusters picks a cluster's colour
     (8 to choose from) and short name.
+- **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it.
+  Pod, deployment and warning counts follow the selected namespaces. CPU and memory open the nodes with
+  the busiest first, warnings open Events with the warnings first.
+  An empty Events list shows no warnings once loaded. The overview says when Events are still loading,
+  and names the namespaces or clusters whose Events were refused or couldn't be read.
+  The order applies even when the column is hidden. Tiles based on Grafana open its list of nodes.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
-  - CPU and memory bars, a filter box and sorting.
+  - CPU and memory bars, a filter box and sorting. Back and Forward remember the list's sort column and direction.
   - **Lists stay current by themselves** (Settings > General > Refresh, "Follow changes instead of reading again",
     on to start with). The lists of the page in front are read once; after that the cluster tells Kubedog what
     changes, so nothing is read again every few seconds and a change shows at once. For that a kubectl keeps
@@ -1137,6 +1143,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Comfort:**
   - New installations start with the Dark theme, Blue accent and Inter at size 16. Upgrades keep your appearance settings.
   - Back and Forward as in a browser: ⌘[ ⌘] or ⌘← ⌘→ (Alt+← Alt+→ elsewhere) and the mouse's side buttons, all the same as the ← on a page;
+    on a Mac also two fingers sideways on the trackpad, if the system's "Swipe between pages" is on for two fingers. A table or log that can still scroll
+    that way scrolls instead, and opening a dropdown, the bell, the Why panel or a YAML editor cancels the swipe;
   - picks up where you left off (clusters, page, namespace, zoom, window size);
   - themes Auto (follows the system), Dark, Light and Sand, and apart from that a colour for names,
     links and buttons: orange, blue, green, teal, purple, pink or grey;

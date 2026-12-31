@@ -76,6 +76,24 @@ pub(super) fn status_of<'a>(o: &'a Value, list: &str, name: &str) -> Option<&'a 
     o["status"][list].as_array()?.iter().find(|s| s["name"].as_str() == Some(name))
 }
 
+/// A pod's condition in words, as it is now. A pod that's done is "Completed", once: it isn't ready, and needn't be.
+fn cond_word(t: &str, status: &str, done: bool) -> Option<String> {
+    let (yes, no) = match t {
+        "PodScheduled" => ("Scheduled", "Not scheduled"),
+        "PodReadyToStartContainers" => ("Sandbox ready", "Sandbox not ready"),
+        "Initialized" => ("Initialized", "Not initialized"),
+        "ContainersReady" => ("Containers ready", "Containers not ready"),
+        _ => ("Ready", "Not ready"),
+    };
+    match (t, status) {
+        (_, "True") => Some(yes.into()),
+        ("ContainersReady", _) if done => None,
+        ("Ready", _) if done => Some("Completed".into()),
+        (_, "False") => Some(no.into()),
+        _ => Some(format!("{yes}: unknown")),
+    }
+}
+
 /// A container's state in a word, and how bad it is.
 pub(super) fn state_word(s: Option<&Value>) -> (String, Tone) {
     let Some(s) = s else { return ("Not started".into(), Tone::Muted) };
@@ -407,14 +425,15 @@ impl KubedogApp {
         let st = &o["status"];
         // Conditions, in the order they're met.
         let mut pills = vec![];
-        for (t, name) in [("PodScheduled", "Scheduled"), ("PodReadyToStartContainers", "Sandbox ready"), ("Initialized", "Initialized"), ("ContainersReady", "Containers ready"), ("Ready", "Ready")] {
+        for t in ["PodScheduled", "PodReadyToStartContainers", "Initialized", "ContainersReady", "Ready"] {
             let Some(c) = cond(o, t) else { continue };
             let yes = c["status"] == "True";
             let at = time_of(&c["lastTransitionTime"]);
             let done = matches!(st["phase"].as_str(), Some("Succeeded"));
+            let Some(name) = cond_word(t, c["status"].as_str().unwrap_or(""), done) else { continue };
             let cc = if yes { SUCCESS() } else if done { TEXT_SUBTLE() } else { WARNING() };
             let tip = format!("{t}: {}{}\n{}", c["status"].as_str().unwrap_or(""), at.map(|t| format!(", since {}", when(t))).unwrap_or_default(), c["message"].as_str().or(c["reason"].as_str()).unwrap_or(""));
-            pills.push((format!("{} {name}{}", if yes { "●" } else { "○" }, at.map(|t| format!("  {}", kube::human_duration((now - t).max(0)))).unwrap_or_default()), cc, tip.trim().to_string()));
+            pills.push((format!("{} {name}{}", if yes || name == "Completed" { "●" } else { "○" }, at.map(|t| format!("  {}", kube::human_duration((now - t).max(0)))).unwrap_or_default()), cc, tip.trim().to_string()));
         }
         // Others, such as readiness gates.
         for c in st["conditions"].as_array().into_iter().flatten() {
@@ -954,6 +973,22 @@ pub(super) mod tests {
     }
 
     const UP: [(&str, &str, &str); 4] = [("PodScheduled", "True", "2026-01-01T10:00:01Z"), ("PodReadyToStartContainers", "True", "2026-01-01T10:00:04Z"), ("Initialized", "True", "2026-01-01T10:00:10Z"), ("Ready", "True", "2026-01-01T10:00:40Z")];
+
+    #[test]
+    fn conditions_say_how_it_is_now() {
+        let w = |t, s, done| cond_word(t, s, done);
+        assert_eq!(w("Ready", "True", false).as_deref(), Some("Ready"));
+        assert_eq!(w("Ready", "False", false).as_deref(), Some("Not ready"));
+        assert_eq!(w("ContainersReady", "False", false).as_deref(), Some("Containers not ready"));
+        assert_eq!(w("PodReadyToStartContainers", "False", false).as_deref(), Some("Sandbox not ready"));
+        assert_eq!(w("PodScheduled", "False", false).as_deref(), Some("Not scheduled"));
+        assert_eq!(w("Initialized", "False", false).as_deref(), Some("Not initialized"));
+        assert_eq!(w("Ready", "Unknown", false).as_deref(), Some("Ready: unknown"));
+        // A job's pod that's done says so once.
+        assert_eq!(w("Ready", "False", true).as_deref(), Some("Completed"));
+        assert_eq!(w("ContainersReady", "False", true), None);
+        assert_eq!(w("PodScheduled", "True", true).as_deref(), Some("Scheduled"));
+    }
 
     #[test]
     fn image_in_parts() {

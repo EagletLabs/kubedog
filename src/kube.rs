@@ -614,6 +614,8 @@ pub enum Msg {
         rows: Option<Box<dyn std::any::Any + Send>>,
         /// How it was read (app/live.rs): how long it took, and where a watch can go on from.
         how: Option<ListHow>,
+        /// The namespaces it was read in one by one, and where that failed.
+        by_ns: Option<crate::app::NsRead>,
     },
     /// Rows to show while a list is still being read (app/live.rs): never the list itself.
     ListEarly {

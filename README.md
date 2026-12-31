@@ -68,7 +68,7 @@ The gear in the upper-right corner opens **Settings** from any view. Click it ag
 
 1. **Pick a cluster.** Kubedog reads `KUBEDOGCONFIG`, then `KUBECONFIG`, then `~/.kube/config`. Add more files from the start page or explore the sample cluster.
 2. **Protect a cluster.** Click the lock next to a cluster to block changes for this session. Use **Settings → Clusters** to start protected or to sign in to AWS EKS or Google GKE.
-3. **Open Workloads → Overview.** Select a failing workload, inspect recent warnings, then open a pod’s logs. Use **Settings → Doctor** if a cluster or login is unavailable.
+3. **Open Workloads → Overview.** Select a failing workload, inspect recent warnings, then open a pod’s logs. Cluster → Overview also lets you choose namespaces and open Events from the warnings tile. Use **Settings → Doctor** if a cluster or login is unavailable.
 
 For additional diagnostics, install `helm` for Helm, `kubectl cnpg` for live Postgres status and `curl` for Elasticsearch and Pulsar.
 
