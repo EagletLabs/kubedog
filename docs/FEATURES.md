@@ -1037,7 +1037,8 @@ The short version is in the [README](../README.md). This is the whole list.
     that whole UTC day. An unknown end is shown separately from the free edition. Also shown are the reason
     a pod gives for not being ready, a full disk, and, where its metrics are open, queries a second,
     failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
-    are a warning: current versions only do that when no login is set up.
+    are a warning only when the response contains recognisable product metrics. An external access warning
+    also needs a service targeting that pod's graph API. An unrecognised readiness response stays unknown.
   - **What's never done:** no query is run, nothing stored in it is read, and no key or login is used. For AI: which
     instances there are, their edition and state, and the headings of Kubedog's own checks. An instance page adds
     readiness for its own pods. Event messages and the licence holder stay out.

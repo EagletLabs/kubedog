@@ -34,6 +34,7 @@ const PROGRAMS: [&str; 2] = ["indentiagraph", "indentiadb"];
 #[derive(Clone, Debug, PartialEq)]
 struct Pod {
     p: redis::Pod,
+    api: Api,
     /// What the scheduler says when no node takes it.
     note: String,
     /// When its database last stopped (seconds), when it was started again after that.
@@ -120,7 +121,7 @@ fn server(p: &Value) -> Option<&Value> {
 
 /// Its ports: (its own API, over TLS, the Elasticsearch-compatible one).
 fn ports_of(c: &Value) -> (Option<u16>, bool, Option<u16>) {
-    let list: Vec<(&str, u16)> = c["ports"].as_array().into_iter().flatten().filter_map(|p| Some((p["name"].as_str().unwrap_or(""), p["containerPort"].as_u64()? as u16))).collect();
+    let list: Vec<(&str, u16)> = c["ports"].as_array().into_iter().flatten().filter(|p| tcp(p)).filter_map(|p| Some((p["name"].as_str().unwrap_or(""), u16::try_from(p["containerPort"].as_u64()?).ok()?))).collect();
     let find = |names: &[&str], port: u16| list.iter().find(|p| names.contains(&p.0)).or(list.iter().find(|p| p.1 == port)).map(|p| p.1);
     let search = find(&["es", "elasticsearch"], SEARCH);
     let http = find(&["http", "https"], HTTP).or(if list.is_empty() { Some(HTTP) } else { None });
@@ -128,29 +129,79 @@ fn ports_of(c: &Value) -> (Option<u16>, bool, Option<u16>) {
     (http, https, search)
 }
 
-/// The addresses a service gives: one for each of its ports, the database's own APIs first, and what answers there. A
+#[derive(Clone, Debug, PartialEq)]
+struct Api {
+    http: Option<u16>,
+    https: bool,
+    search: Option<u16>,
+    names: HashMap<String, u16>,
+}
+
+impl Api {
+    fn new(c: &Value) -> Self {
+        let (http, https, search) = ports_of(c);
+        let names = c["ports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| tcp(p))
+            .filter_map(|p| {
+                Some((
+                    p["name"].as_str()?.to_owned(),
+                    u16::try_from(p["containerPort"].as_u64()?).ok()?,
+                ))
+            })
+            .collect();
+        Self {
+            http,
+            https,
+            search,
+            names,
+        }
+    }
+
+    fn target(&self, port: &Value) -> Option<u16> {
+        if !tcp(port) {
+            return None;
+        }
+        let target = &port["targetPort"];
+        let n = if let Some(name) = target.as_str() {
+            *self.names.get(name)?
+        } else {
+            u16::try_from(if target.is_null() {
+                port["port"].as_u64()?
+            } else {
+                target.as_u64()?
+            })
+            .ok()?
+        };
+        (Some(n) == self.http || Some(n) == self.search).then_some(n)
+    }
+}
+
+fn tcp(p: &Value) -> bool {
+    p["protocol"].is_null() || p["protocol"] == "TCP"
+}
+
+/// Addresses that target a database API on this pod, with the graph API first. A
 /// headless service leads straight to the pod, so there the pod's port counts.
-fn doors(s: &Value, f: &Found) -> Vec<(String, String)> {
+fn doors(s: &Value, f: &Api) -> Vec<(String, String)> {
     let (name, ns) = (s["metadata"]["name"].as_str().unwrap_or(""), s["metadata"]["namespace"].as_str().unwrap_or(""));
     let headless = s["spec"]["clusterIP"] == "None";
     let mut out: Vec<(u8, String, String)> = vec![];
     for p in s["spec"]["ports"].as_array().into_iter().flatten() {
         let Some(port) = p["port"].as_u64().map(|x| x as u16) else { continue };
-        let to = match (p["targetPort"].as_u64(), p["targetPort"].as_str()) {
-            (Some(n), _) => Some(n as u16),
-            (_, Some("http" | "https")) => f.http,
-            (_, Some("es" | "elasticsearch")) => f.search,
-            (_, Some(_)) => None,
-            _ => Some(port),
-        };
-        let (rank, what) = if to.is_some() && to == f.http {
+        let Some(target) = f.target(p) else { continue };
+        let (rank, what) = if Some(target) == f.http {
             (0, "Graph API (SPARQL)".to_string())
-        } else if to.is_some() && to == f.search {
-            (1, "Elasticsearch-compatible API".to_string())
         } else {
-            (2, p["name"].as_str().unwrap_or("another port").to_string())
+            (1, "Elasticsearch-compatible API".to_string())
         };
-        out.push((rank, format!("{name}.{ns}.svc:{}", if headless { to.unwrap_or(port) } else { port }), what));
+        out.push((
+            rank,
+            format!("{name}.{ns}.svc:{}", if headless { target } else { port }),
+            what,
+        ));
     }
     out.sort_by_key(|x| x.0);
     out.into_iter().map(|x| (x.1, x.2)).collect()
@@ -160,7 +211,7 @@ fn pod_of(p: &Value, c: &Value) -> Pod {
     let note = p["status"]["conditions"].as_array().into_iter().flatten().find(|c| c["type"] == "PodScheduled" && c["status"] == "False").and_then(|c| c["message"].as_str()).unwrap_or("").to_string();
     let status = p["status"]["containerStatuses"].as_array().into_iter().flatten().find(|s| s["name"] == c["name"]);
     let stopped = status.and_then(|s| s["lastState"]["terminated"]["finishedAt"].as_str()).and_then(kube::parse_time);
-    Pod { p: redis::pod_of(p, c, redis::Role::Server), note, stopped, end: status.and_then(end::of) }
+    Pod { api: Api::new(c), p: redis::pod_of(p, c, redis::Role::Server), note, stopped, end: status.and_then(end::of) }
 }
 
 fn new_found(
@@ -296,12 +347,40 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
         let (code, r) = body(1);
         // Only its own two answers count: an older server may not know the address, or ask for a login.
         let ready = match (code, r["status"].as_str()) {
-            (200, _) => Some(true),
+            (200, Some("ready")) => Some(true),
             (503, Some("not_ready")) => Some(false),
             _ => None,
         };
         let asked = a.get(2).map(|x| x.0).unwrap_or(0);
-        let ms = if asked == 200 { silo::metrics(&a[2].1) } else { vec![] };
+        let ms = if asked == 200 && !a[2].1.trim_start().starts_with('<') {
+            silo::metrics(&a[2].1)
+        } else {
+            vec![]
+        };
+        let ms: Vec<_> = ms
+            .into_iter()
+            .filter(|(name, _, v)| {
+                v.is_finite()
+                    && *v >= 0.0
+                    && (matches!(
+                        name.as_str(),
+                        "ig_cluster_shards_health" | "ig_cluster_dead_nodes"
+                    ) || name.strip_prefix("indentiagraph_").is_some_and(|n| {
+                        matches!(
+                            n.trim_start_matches("indentiagraph_"),
+                            "is_leader"
+                                | "cluster_size"
+                                | "replication_lag"
+                                | "uptime_seconds"
+                                | "queries_total"
+                                | "queries_failed_total"
+                                | "updates_total"
+                        )
+                    }))
+            })
+            .collect();
+        let asked = (asked != 200 || !ms.is_empty()).then_some(asked);
+        let r = if ready.is_some() { r } else { Value::Null };
         // Its own names carry the prefix once or twice, by version.
         let plain = |n: &str| n.trim_start_matches("indentiagraph_").to_string();
         let get = |n: &str| ms.iter().find(|m| plain(&m.0) == n).map(|m| m.2);
@@ -321,7 +400,7 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
         "queries": sum("queries"), "failed": sum("failed"), "updates": sum("updates"), "lag": most("lag"),
         "green": most("green"), "yellow": most("yellow"), "red": most("red"), "dead": most("dead"),
         "leaders": sum("leader"),
-        "open": pods.iter().any(|p| p["metrics"] == 200),
+        "open": pods.iter().any(|p| p["metrics"] == 200).then_some(true),
         "closed": pods.iter().any(|p| matches!(p["metrics"].as_u64(), Some(401 | 403))),
         "pods": pods,
     })
@@ -332,14 +411,14 @@ fn askable(f: &Found) -> Vec<&Pod> {
     f.pods
         .iter()
         .filter(|p| {
-            !f.id.uid.is_empty() && f.http.is_some() && (p.p.ready || p.p.state == "Not ready")
+            !f.id.uid.is_empty() && p.api.http.is_some() && (p.p.ready || p.p.state == "Not ready")
         })
         .collect()
 }
 
 /// Asks each pod (six at most), without a login, for what it tells anyone.
 fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
-    let (id, port) = (&f.id, f.http.unwrap_or(HTTP));
+    let id = &f.id;
     let can = askable(f);
     let asked: Vec<&&Pod> = can.iter().take(6).collect();
     let answers: Vec<Result<Answers, String>> = std::thread::scope(|sc| {
@@ -347,8 +426,9 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
             .iter()
             .map(|p| {
                 sc.spawn(move || {
+                    let port = p.api.http.unwrap_or(HTTP);
                     let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{}", p.p.name), port)?;
-                    let base = format!("{}://{}:{port}", if f.https { "https" } else { "http" }, p.p.name);
+                    let base = format!("{}://{}:{port}", if p.api.https { "https" } else { "http" }, p.p.name);
                     login::get(&login::Auth::None, &base, &t, &["/_license", "/ready", "/metrics"].map(String::from), None)
                 })
             })
@@ -508,14 +588,65 @@ impl KubedogApp {
         let edition = licence.as_ref().map(|l| l.edition).or_else(|| judge::edition_of(&f.image));
         let conf = self.idb_conf(&f);
         f.mode = config::mode(edition, conf.as_ref().ok());
-        let behind: Option<Vec<&Value>> = self.refs(&f.id.ctx, Kind::Services, &f.id.ns).map(|l| l.into_iter().filter(|s| s["spec"]["selector"].as_object().map(|m| !m.is_empty()).unwrap_or(false) && f.pods.iter().any(|p| podnet::selector_matches(&s["spec"]["selector"], &p.p.labels))).collect());
-        let doors = behind.iter().flatten().map(|s| doors(s, &f)).collect();
-        let services = behind.map(|l| l.into_iter().map(|s| redis::service_of(s, f.http.or(f.search).unwrap_or(HTTP))).collect::<Vec<_>>());
-        let found = judge::findings(&f, edition, licence.as_ref(), data.as_ref(), services.as_deref(), kube::now_secs());
+        let mut doors_by_service = vec![];
+        let mut reach = vec![];
+        let services = self.refs(&f.id.ctx, Kind::Services, &f.id.ns).map(|list| {
+            let mut services = vec![];
+            for s in list {
+                let selector = &s["spec"]["selector"];
+                if selector.as_object().is_none_or(|m| m.is_empty()) {
+                    continue;
+                }
+                let mut addresses = vec![];
+                let mut open = false;
+                for pod in f
+                    .pods
+                    .iter()
+                    .filter(|p| podnet::selector_matches(selector, &p.p.labels))
+                {
+                    for door in doors(s, &pod.api) {
+                        if !addresses.contains(&door) {
+                            addresses.push(door);
+                        }
+                    }
+                    // Only the graph API of a pod that actually gave metrics can support this warning.
+                    let graph = s["spec"]["ports"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|p| pod.api.http.is_some() && pod.api.target(p) == pod.api.http);
+                    open |= graph
+                        && data
+                            .as_ref()
+                            .and_then(|d| d["pods"].as_array())
+                            .is_some_and(|pods| {
+                                pods.iter()
+                                    .any(|p| p["name"] == pod.p.name && p["metrics"] == 200)
+                            });
+                }
+                if !addresses.is_empty() {
+                    let svc = redis::service_of(s, f.http.or(f.search).unwrap_or(HTTP));
+                    if open {
+                        reach.push(svc.clone());
+                    }
+                    services.push(svc);
+                    doors_by_service.push(addresses);
+                }
+            }
+            services
+        });
+        let found = judge::findings(
+            &f,
+            edition,
+            licence.as_ref(),
+            data.as_ref(),
+            Some(&reach),
+            kube::now_secs(),
+        );
         let verdict = judge::verdict(&f, &found);
         Model {
             conf,
-            doors,
+            doors: doors_by_service,
             edition,
             licence,
             allowed: self.login_allowed(&key),
@@ -674,13 +805,13 @@ mod tests {
     }
 
     #[test]
-    fn every_port_of_a_service_is_an_address() {
+    fn only_database_ports_are_addresses() {
         let c = json!({ "image": "indentiagraph:1", "ports": [{ "name": "http", "containerPort": 7001 }, { "name": "es", "containerPort": 9200 }, { "name": "raft", "containerPort": 7002 }] });
-        let f = new_found(test_id(), &Value::Null, &c, Some(1), None);
+        let f = Api::new(&c);
         let svc = |ip: &str, ports: Value| json!({ "metadata": { "name": "graph", "uid": "graph", "namespace": "shop" }, "spec": { "clusterIP": ip, "ports": ports } });
         let (graph, search) = ("Graph API (SPARQL)".to_string(), "Elasticsearch-compatible API".to_string());
         assert_eq!(doors(&svc("10.0.0.1", json!([{ "name": "es", "port": 9200, "targetPort": "es" }, { "name": "http", "port": 80, "targetPort": "http" }])), &f), [("graph.shop.svc:80".to_string(), graph.clone()), ("graph.shop.svc:9200".into(), search)]);
-        assert_eq!(doors(&svc("None", json!([{ "name": "raft", "port": 7002 }, { "name": "http", "port": 80, "targetPort": 7001 }])), &f), [("graph.shop.svc:7001".to_string(), graph), ("graph.shop.svc:7002".into(), "raft".into())]);
+        assert_eq!(doors(&svc("None", json!([{ "name": "raft", "port": 7002 }, { "name": "http", "port": 80, "targetPort": 7001 }])), &f), [("graph.shop.svc:7001".to_string(), graph)]);
     }
 
     #[test]
@@ -859,5 +990,69 @@ mod tests {
         assert_eq!(judge::licence_words(&count).1, Tone::Danger);
         let unknown = judge::licence(&json!({"type":"trial"})).unwrap();
         assert_ne!(judge::licence_words(&unknown).1, Tone::Success);
+    }
+
+    #[test]
+    fn invalid_bodies_are_unknown() {
+        for body in [
+            "<html>login</html>",
+            "queries_total 1",
+            "indentiagraph_queries_total NaN",
+        ] {
+            let d = digest(&[(
+                "a",
+                vec![(404, String::new()), (200, body.into()), (200, body.into())],
+            )]);
+            assert!(d["pods"][0]["ready"].is_null());
+            assert_ne!(d["open"], true);
+            assert!(d["queries"].is_null());
+        }
+    }
+
+    #[test]
+    fn sidecar_service_is_not_database_access() {
+        let mut p = db("db-0", "StatefulSet", "db");
+        p["metadata"]["labels"] = json!({"app":"db"});
+        p["spec"]["containers"][0]["ports"] = json!([{"name":"graph","containerPort":7001}]);
+        let mut a = sample(vec![p]);
+        let svc = |target: Value| json!({"metadata":{"namespace":"shop","name":"svc"},"spec":{"type":"LoadBalancer","selector":{"app":"db"},"ports":[{"port":7001,"targetPort":target}]}});
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::Services),
+            ListState {
+                items: vec![svc(json!("graph")), svc(json!("http")), svc(json!(9000))],
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        let f = a.idbs("c")[0].clone();
+        let key = KubedogApp::idb_key(&f.id);
+        a.screenshot = None;
+        a.prefs.logins.push(key.clone());
+        let d = digest(&[(
+            "db-0",
+            vec![
+                (404, String::new()),
+                (404, String::new()),
+                (200, "indentiagraph_queries_total 5".into()),
+            ],
+        )]);
+        a.on_served(&key, &Ok(d.to_string()));
+        let m = a.idb_model(f.clone());
+        assert_eq!(m.services.as_ref().unwrap().len(), 1);
+        assert!(m
+            .found
+            .iter()
+            .any(|x| x.title.starts_with("Reachable from outside")));
+        let services = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Services))
+            .unwrap();
+        services.items.remove(0);
+        services.gen += 1;
+        assert!(!a
+            .idb_model(f)
+            .found
+            .iter()
+            .any(|x| x.title.starts_with("Reachable from outside")));
     }
 }
