@@ -48,8 +48,8 @@ pub(super) fn front(ui: &mut Ui, models: &[Arc<Model>], multi: bool) -> Option<I
     let state = |s: State| count(&|m| m.verdict.state == s);
     let edition = |e: Edition| count(&|m| m.edition == Some(e));
     let (down, look) = (state(State::Broken) + state(State::Partly), state(State::Look));
-    let said = words(&[(state(State::Running), "running"), (look, "to look at"), (down, "down"), (state(State::Starting), "starting"), (state(State::Off), "switched off")]);
-    let (up, all) = models.iter().fold((0, 0), |a, m| (a.0 + m.f.up(), a.1 + m.f.all()));
+    let said = words(&[(state(State::Running), "running"), (look, "to look at"), (down, "down"), (state(State::Starting), "starting"), (state(State::Off), "switched off"), (state(State::Unknown), "not known")]);
+    let (up, all) = models.iter().filter(|m| !m.f.membership_unknown).fold((0, 0), |a, m| (a.0 + m.f.up(), a.1 + m.f.all()));
     let kinds = words(&[(edition(Edition::Enterprise), "Enterprise"), (edition(Edition::Community), "Community"), (edition(Edition::Trial), "Trial"), (count(&|m| m.edition.is_none()), "not known")]);
     let modes = words(&[(count(&|m| m.f.mode == Mode::Cluster && m.f.all() > 2), "HA"), (count(&|m| m.f.mode == Mode::Cluster && m.f.all() < 3), "cluster, no HA"), (count(&|m| m.f.mode == Mode::Single), "single")]);
     let asked = models.iter().filter(|m| m.licence.is_some()).count();
@@ -104,7 +104,11 @@ fn card_face(ui: &Ui, r: egui::Rect, m: &Model, multi: bool, hovered: bool) {
     let place = if multi { format!("{} · {}", m.f.id.ns, ctx_label(&m.f.id.ctx)) } else { m.f.id.ns.clone() };
     text_at(ui, x, r.top() + u(46.0), &format!("{} · {place}", m.f.id.kind), 12.0, TEXT_SUBTLE(), w);
     let left = paint_pill(ui, right, r.top() + u(50.0), edition_word(m), edition_color(m));
-    let mut facts = vec![format!("{} of {} ready", m.f.up(), m.f.all())];
+    let mut facts = if m.f.membership_unknown {
+        vec!["Readiness not known".into()]
+    } else {
+        vec![format!("{} of {} ready", m.f.up(), m.f.all())]
+    };
     facts.extend(m.f.mode.words(m.f.all()));
     if let Some(v) = version(m) {
         facts.push(v);
@@ -179,7 +183,9 @@ pub(super) fn body(ui: &mut Ui, m: &Model, acts: &mut Acts) {
         |ui| {
             reached(ui, m, acts);
             ui.add_space(14.0);
-            check_list(ui, &checks);
+            if !m.f.membership_unknown {
+                check_list(ui, &checks);
+            }
         },
         |ui| {
             running(ui, m);
@@ -352,6 +358,10 @@ fn setup(ui: &mut Ui, m: &Model) {
 
 fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
     pg::panel(ui, "How it's reached", "the services that pick its pods");
+    if m.f.membership_unknown {
+        ui.label("The pods behind this Deployment are not known.");
+        return;
+    }
     let Some(list) = &m.services else {
         ui.label(RichText::new(if m.refused { "Not known: your account may not read services." } else { "Reading services…" }).size(z(13.0)).color(TEXT_PLACEHOLDER()));
         return;

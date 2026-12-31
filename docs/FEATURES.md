@@ -1011,7 +1011,7 @@ The short version is in the [README](../README.md). This is the whole list.
     the command `indentiagraph serve`. Auto also checks known workload templates. An explicit helper command, a router
     and a Job's pods don't count. A StatefulSet, standalone ReplicaSet or Deployment
     with 0 replicas is shown as Switched off. Kubedog follows the controlling ReplicaSet to its Deployment when
-    it can read that parent. Otherwise the ReplicaSet stays separate. Permission belongs to one workload and
+    it can read that parent. Otherwise the ReplicaSet stays separate and missing Deployment pods are unconfirmed. Permission belongs to one workload and
     a replacement with the same name needs its own permission. Before asking a pod, Kubedog checks its UID,
     API port and controlling workload through Kubernetes. If those reads fail, it skips the pod.
     Reconnecting, stopping access or changing the pods or their API ports clears readings and charts.

@@ -160,7 +160,7 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
     let mut say = |tone: Tone, title: String, why: String, todo: &str| out.push(Finding { tone, title, why, todo: todo.into() });
     let (up, all) = (f.up(), f.all());
     let stuck = |words: &[&str]| f.pods.iter().filter(|p| words.contains(&p.p.state.as_str())).count();
-    if all == 0 && f.pods.is_empty() {
+    if f.membership_unknown || (all == 0 && f.pods.is_empty()) {
         return out;
     }
     // The licence first: with an ended one the pods stay ready and every request is refused.
@@ -333,6 +333,7 @@ pub(super) enum State {
     Starting,
     Running,
     Off,
+    Unknown,
 }
 
 impl State {
@@ -343,6 +344,7 @@ impl State {
             State::Look => "To look at",
             State::Starting => "Starting",
             State::Running => "Running",
+            State::Unknown => "Not known",
             State::Off => "Switched off",
         }
     }
@@ -365,6 +367,15 @@ pub(super) struct Verdict {
 pub(super) fn verdict(f: &Found, found: &[Finding]) -> Verdict {
     let (up, all) = (f.up(), f.all());
     let make = |state, tone, headline: String, why: String, todo: String| Verdict { state, tone, headline, why, todo };
+    if f.membership_unknown {
+        return make(
+            State::Unknown,
+            Tone::Muted,
+            "Pod membership not known".into(),
+            "Kubedog could not verify the ReplicaSets of this Deployment.".into(),
+            String::new(),
+        );
+    }
     if all == 0 && f.pods.is_empty() {
         return make(State::Off, Tone::Muted, "Switched off: 0 replicas".into(), "Its workload asks for no pods.".into(), String::new());
     }
@@ -397,6 +408,7 @@ mod tests {
             image: "x/indentiagraph:1".into(),
             pods: (0..pods).map(pod).collect(),
             want: Some(pods),
+            membership_unknown: false,
             http: Some(7001),
             https: false,
             search: None,

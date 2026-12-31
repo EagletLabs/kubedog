@@ -76,6 +76,7 @@ pub(super) struct Found {
     pods: Vec<Pod>,
     /// The pods its workload asks for, when that's read.
     want: Option<usize>,
+    membership_unknown: bool,
     /// The port of its own API; None when it only serves the Elasticsearch-compatible one.
     http: Option<u16>,
     https: bool,
@@ -257,6 +258,7 @@ fn new_found(
         image: c["image"].as_str().unwrap_or("").to_string(),
         pods: vec![],
         want,
+        membership_unknown: false,
         http,
         https,
         search,
@@ -727,7 +729,28 @@ impl KubedogApp {
                 owners.extend(l.items.iter().map(|w| (name, w)));
             }
         }
-        find(ctx, &pods.items, &owners)
+        let mut groups = find(ctx, &pods.items, &owners);
+        let sets = self
+            .readable_list(ctx, Kind::ReplicaSets)
+            .filter(|l| l.error.is_none());
+        // A missing parent during a rollout is also inconclusive. Never infer it from a name.
+        let standalone: HashSet<_> = owners
+            .iter()
+            .filter(|(kind, w)| *kind == "ReplicaSet" && controller(&w["metadata"]).is_none())
+            .filter_map(|(_, w)| w["metadata"]["uid"].as_str())
+            .collect();
+        let unresolved: HashSet<_> = groups
+            .iter()
+            .filter(|f| f.id.kind == "ReplicaSet" && !f.pods.is_empty())
+            .filter(|f| !standalone.contains(f.id.uid.as_str()))
+            .map(|f| f.id.ns.clone())
+            .collect();
+        for f in &mut groups {
+            f.membership_unknown = f.id.kind == "Deployment"
+                && f.all() > f.pods.len()
+                && (sets.is_none() || unresolved.contains(&f.id.ns));
+        }
+        groups
     }
 
     /// Auto uses the same server pods and workload templates as the page.
@@ -784,6 +807,13 @@ impl KubedogApp {
                         if pod.p.ready { "ready" } else { "not ready" }
                     ));
                 }
+            }
+            if m.f.membership_unknown {
+                out.push(format!(
+                    "IndentiaDB Deployment {} in {}: pod membership not known",
+                    m.f.id.name, m.f.id.ns
+                ));
+                continue;
             }
             let edition = m.edition.map(|e| format!(" ({})", e.word())).unwrap_or_default();
             out.push(format!("IndentiaDB {}{edition} in {}: {}, {} of {} pods ready{}", m.f.id.name, m.f.id.ns, m.verdict.state.word(), m.f.up(), m.f.all(), m.f.mode.words(m.f.all()).map(|w| format!(", {w}")).unwrap_or_default()));
@@ -1660,5 +1690,35 @@ mod tests {
         assert!(a.idb_model(fresh.clone()).data.is_none());
         a.idb_answer("c", &key, &current, &Ok("{}".into()));
         assert!(a.idb_model(fresh).data.is_some());
+    }
+
+    #[test]
+    fn unread_replica_sets_do_not_prove_a_deployment_is_down() {
+        let mut a = sample(vec![db("db-55d-x", "ReplicaSet", "db-55d")]);
+        let w = json!({"metadata":{"name":"db","namespace":"shop","uid":"dep"},"spec":{"replicas":1,"template":db("x","Deployment","db")}});
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::Deployments),
+            ListState {
+                items: vec![w],
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        let groups = a.idbs("c");
+        let dep = groups.iter().find(|f| f.id.kind == "Deployment").unwrap();
+        assert!(dep.pods.is_empty());
+        let m = a.idb_model(dep.clone());
+        assert_eq!(m.verdict.state, judge::State::Unknown);
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::ReplicaSets),
+            ListState {
+                error: Some("Forbidden".into()),
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        let denied = a.idb_found(&dep.id).unwrap();
+        assert_eq!(a.idb_model(denied).verdict.state, judge::State::Unknown);
+        assert!(!m.found.iter().any(|f| f.title == "It has no pods"));
     }
 }
