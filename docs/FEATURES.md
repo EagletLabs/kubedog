@@ -167,6 +167,7 @@ The short version is in the [README](../README.md). This is the whole list.
     named in whole, the others are found anywhere in the column; `*` stands for any letters (`ns:shop*`);
     `>`, `<`, `>=`, `<=` and `=` compare numbers and times (`s`, `m`, `h`, `d`, `w`); a `-` in front leaves those
     rows out (`-namespace:kube-system`). In Auto, the same key twice means either, different keys mean both. Words such as `nginx:1.25` or `10.0.0.1:80` stay plain words (only a known key makes a chip).
+    A right-click on a namespace in a list, or on a pod's status, offers **Filter this namespace** or **Filter this status**.
   - A word becomes a chip when a space follows it, on Enter or when you leave the box; Backspace in an empty box
     takes the last chip back into it to change it. While typing, the keys that start so are offered under the box,
     and after `key:` the values the list has (namespaces, nodes, statuses, labels, with how many rows have each;

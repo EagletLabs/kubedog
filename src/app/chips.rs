@@ -200,6 +200,16 @@ pub(super) fn compose(chips: &[Chip], text: &str) -> String {
     out
 }
 
+/// The filter with one key set to one value: it takes the place of that key's other chips, the rest stays.
+pub(super) fn only(text: &str, keys: &Keys, key: &str, val: &str) -> String {
+    let (mut chips, rest) = take_chips(text, keys, true);
+    chips.retain(|c| c.key != key);
+    // A chip is one word: `*` stands for the spaces in a value.
+    chips.push(Chip { key: key.into(), val: val.split_whitespace().collect::<Vec<_>>().join("*"), not: false });
+    // The space after it says the chip is whole, so it's shown as one.
+    format!("{} ", compose(&chips, rest.trim()))
+}
+
 /// A number written in a chip, with a unit of time made seconds: "3", "1.5", "90s", "10m", "2h", "1d", "1w".
 pub(super) fn number(v: &str) -> Option<f64> {
     let v = v.trim();
@@ -741,6 +751,19 @@ mod tests {
         // What's composed reads back to the same chips.
         let (c2, t2) = take_chips(&compose(&chips, "web"), &k, true);
         assert_eq!((c2, t2.as_str()), (chips, "web"));
+    }
+
+    #[test]
+    fn one_value_for_a_key() {
+        let k = pods();
+        assert_eq!(only("", &k, "namespace", "shop"), "namespace:shop ");
+        // The key's other chips go, also those that leave it out; other chips and words stay.
+        assert_eq!(only("ns:web -namespace:shop status:crash cart", &k, "namespace", "shop"), "status:crash namespace:shop cart ");
+        assert_eq!(only("namespace:shop", &k, "status", "Init:0/1"), "namespace:shop status:Init:0/1 ");
+        // What's made is read back as the same chip, also with a space in the value.
+        let q = parse(&only("", &k, "status", "Init Error"), &k);
+        assert_eq!(q.chips.iter().map(|c| c.0.val.as_str()).collect::<Vec<_>>(), vec!["Init*Error"]);
+        assert!(glob("Init*Error", "Init Error"));
     }
 
     #[test]

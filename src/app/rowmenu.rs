@@ -5,6 +5,14 @@
 use super::picks::{self, Verb};
 use super::*;
 
+/// The cell a right click was on, when its value can be filtered by.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Cell {
+    Namespace,
+    Status,
+    Other,
+}
+
 /// What was picked in the menu.
 pub(super) enum RowDo {
     Open(Selected),
@@ -20,6 +28,8 @@ pub(super) enum RowDo {
     Node(String, String),
     Explain(Selected),
     Copy(String, &'static str),
+    /// Only the rows with this value: a key of the filter, and the value.
+    Filter(&'static str, String),
     /// Everything that's ticked.
     Many(Verb),
     /// The ticked pods' logs or shells on one page.
@@ -76,8 +86,9 @@ fn item(ui: &mut Ui, text: &str, danger: bool) -> bool {
 }
 
 impl KubedogApp {
-    /// The menu for one row. `picked`: how many are ticked, when this row is one of them.
-    pub(super) fn row_menu(&self, ui: &mut Ui, sel: &Selected, picked: usize) -> Option<RowDo> {
+    /// The menu for one row. `picked`: how many are ticked, when this row is one of them. `by`: the filter's key and
+    /// value of the cell that was clicked.
+    pub(super) fn row_menu(&self, ui: &mut Ui, sel: &Selected, picked: usize, by: Option<(&'static str, String)>) -> Option<RowDo> {
         let mut out = None;
         let mut put = |d: RowDo| out = Some(d);
         ui.set_min_width(u(230.0));
@@ -120,6 +131,12 @@ impl KubedogApp {
             ui.label(RichText::new(truncate(&sel.name, 40)).size(z(12.0)).color(TEXT_SUBTLE()));
         });
         let obj = self.object_of(sel);
+        if let Some((key, val)) = by {
+            if item(ui, &format!("Filter this {key}"), false) {
+                put(RowDo::Filter(key, val));
+            }
+            ui.separator();
+        }
         if item(ui, "Open", false) {
             put(RowDo::Open(sel.clone()));
         }
@@ -269,6 +286,10 @@ impl KubedogApp {
             RowDo::Explain(s) => {
                 let f = self.object_facts(&s);
                 self.ai_explain(f);
+            }
+            RowDo::Filter(key, val) => {
+                let (keys, _) = self.chip_keys();
+                self.search = chips::only(&self.search, &keys, key, &val);
             }
             RowDo::Copy(t, what) => {
                 self.egui_ctx.copy_text(t);

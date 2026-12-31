@@ -767,6 +767,8 @@ pub struct KubedogApp {
     picks: picks::Picks,
     /// The row whose right-click menu is open: it stays marked while the mouse is in the menu.
     menu_row: Option<picks::Key3>,
+    /// The cell that was right-clicked, for what its menu offers.
+    menu_cell: rowmenu::Cell,
     shells: shells::Shells,
     backup: backup::Backup,
     update: update::Update,
@@ -972,6 +974,7 @@ impl KubedogApp {
             netlab: Default::default(),
             picks: Default::default(),
             menu_row: None,
+            menu_cell: rowmenu::Cell::Other,
             shells: Default::default(),
             backup: Default::default(),
             update: Default::default(),
@@ -5706,6 +5709,9 @@ impl KubedogApp {
         let mut pick_row: Option<(picks::Key3, bool)> = None;
         let mut menu_do: Option<rowmenu::RowDo> = None;
         let mut menu_on: Option<picks::Key3> = None;
+        // Which cell the right click was on: its menu can filter by that cell.
+        let right_click = ui.input(|i| i.pointer.secondary_clicked());
+        let mut menu_cell = if right_click { rowmenu::Cell::Other } else { self.menu_cell };
         // Where the rows and the Name header were drawn, to keep names in view when scrolled sideways.
         let mut sticky_rows: Vec<(egui::Rect, usize)> = vec![];
         let mut name_header: Option<egui::Rect> = None;
@@ -5864,6 +5870,9 @@ impl KubedogApp {
                     if *slot == Slot::Namespace {
                         row.col(|ui| {
                             cell_line(ui, line);
+                            if right_click && ui.rect_contains_pointer(ui.max_rect()) {
+                                menu_cell = rowmenu::Cell::Namespace;
+                            }
                             ui.add(egui::Label::new(RichText::new(&r.ns).color(TEXT_DEFAULT()).size(z(14.0))).truncate().selectable(false));
                         });
                     }
@@ -5918,6 +5927,9 @@ impl KubedogApp {
                         row.col(|ui| {
                             cell_line(ui, line);
                             let Some(c) = r.cells.get(ci) else { return };
+                            if right_click && kind == Kind::Pods && col == "Status" && ui.rect_contains_pointer(ui.max_rect()) {
+                                menu_cell = rowmenu::Cell::Status;
+                            }
                             match col {
                             "CPU Usage" | "Memory Usage" => {
                                 let cpu = col == "CPU Usage";
@@ -6054,11 +6066,17 @@ impl KubedogApp {
                         let picked = if pickable && self.picks.on(&k3) { self.picks.set.len() } else { 0 };
                         // The name takes its own clicks, so it gets the same menu.
                         // (Not on rows of an earlier run: what they name may be gone.)
+                        let by = match menu_cell {
+                            rowmenu::Cell::Namespace => Some(("namespace", r.ns.clone())),
+                            rowmenu::Cell::Status => all_cols.iter().position(|c| *c == "Status").and_then(|i| r.cells.get(i)).map(|c| ("status", c.text.clone())),
+                            rowmenu::Cell::Other => None,
+                        }
+                        .filter(|(_, v)| !v.trim().is_empty() && v != "-");
                         for resp in std::iter::once(row.response()).chain(name_resp.take()).filter(|_| !old) {
                             resp.context_menu(|ui| {
                                 dropdown::style(ui);
                                 menu_on = Some(k3.clone());
-                                if let Some(d) = self.row_menu(ui, &here, picked) {
+                                if let Some(d) = self.row_menu(ui, &here, picked, by.clone()) {
                                     menu_do = Some(d);
                                 }
                             });
@@ -6084,6 +6102,7 @@ impl KubedogApp {
                 });
             });
         });
+        self.menu_cell = menu_cell;
         if menu_on != self.menu_row {
             self.menu_row = menu_on;
             ui.ctx().request_repaint();
