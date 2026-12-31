@@ -427,7 +427,16 @@ impl KubedogApp {
         open
     }
 
+    pub(super) fn hive_shortcut(&self) -> bool {
+        self.view == View::Resource(Kind::Pods)
+            && self.selected.is_none()
+            && !self.power_off("hive")
+    }
+
     pub(super) fn open_hive(&mut self, node: Option<String>) {
+        if self.power_off("hive") {
+            return;
+        }
         if node.is_some() {
             self.hive.group = Group::Node;
         }
@@ -469,6 +478,10 @@ impl KubedogApp {
     }
 
     pub(super) fn hive_view(&mut self, ui: &mut Ui) {
+        if self.power_off("hive") {
+            ui.label("Pod Hive is switched off in Settings.");
+            return;
+        }
         let mut cells = self.cells6();
         if let Some(n) = &self.hive.node {
             cells.retain(|c| &c.node == n);
@@ -994,5 +1007,23 @@ mod tests {
         assert_eq!(below(&hex, -20.0).len(), 6);
         assert!(below(&hex, 20.0).is_empty());
         assert!(below(&hex, 0.0).iter().all(|p| p.y >= -0.001));
+    }
+
+    #[test]
+    fn disabled_hive_blocks_navigation_and_reads() {
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.switches_mut().insert("hive".into(), "off".into());
+        a.view = View::Resource(Kind::Pods);
+        assert!(!a.hive_shortcut());
+        a.open_hive(None);
+        a.navigate(View::Hive, None);
+        assert!(matches!(a.view, View::Resource(Kind::Pods)));
+        a.view = View::Hive;
+        assert!(a.view_kinds().is_empty());
+        assert!(!a.wants_metrics());
+        a.switches_mut().insert("hive".into(), "on".into());
+        assert!(a.view_kinds().contains(&Kind::ResourceQuotas));
+        a.view = View::Resource(Kind::Pods);
+        assert!(a.hive_shortcut());
     }
 }

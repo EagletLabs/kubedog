@@ -734,7 +734,7 @@ The short version is in the [README](../README.md). This is the whole list.
   Click **Configure** beside a component to open its settings in place. Shared certificates are at the top of Superpowers.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
-  than they use, quotas, and what your account may do. The Pods list has a button to it, next to the filter.
+  than they use, quotas, and what your account may do. The Pods list has a button next to the filter unless Pod Hive is switched off.
 - **Accounts with a few namespaces** (Rancher projects, for example): list the namespaces per cluster and
   everything that needs no cluster-wide right works: custom kinds are found without reading their
   definitions, nodes are shown as seen from your pods, Helm is read per namespace, and pages say what

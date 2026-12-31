@@ -1602,6 +1602,7 @@ impl KubedogApp {
             View::Dex => self.dex_kinds(),
             View::Releases => self.releases_kinds(),
             View::Autoscaling => self.scaling_kinds(),
+            View::Hive if self.power_off("hive") => vec![],
             View::Hive => vec![Kind::Pods, Kind::Events, Kind::ResourceQuotas],
             View::Observatory => vec![Kind::Pods],
             View::Proxmox => vec![Kind::Pods, Kind::Nodes],
@@ -1623,6 +1624,9 @@ impl KubedogApp {
 
     /// Views that show CPU and memory usage from the metrics API.
     fn wants_metrics(&self) -> bool {
+        if self.view == View::Hive && self.power_off("hive") {
+            return false;
+        }
         matches!(
             self.view,
             View::ClusterOverview
@@ -4929,6 +4933,9 @@ impl KubedogApp {
     // ---------------- navigation ----------------
 
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
+        if view == View::Hive && self.power_off("hive") {
+            return;
+        }
         let view = self.keda_alias(view);
         let cur = Nav { view: self.view, selected: self.selected.clone() };
         let next = Nav { view, selected: selected.clone() };

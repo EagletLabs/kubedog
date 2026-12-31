@@ -484,7 +484,7 @@ impl KubedogApp {
         }
         // Keep the box and + in place as filters are added and removed.
         // The pods as a honeycomb, one click from their list; only its icon in a narrow window, or when chips need the room.
-        let hive = self.view == View::Resource(Kind::Pods) && self.selected.is_none();
+        let hive = self.hive_shortcut();
         let hive_label = ui.available_width() >= u(620.0);
         let reserved = u(if applies { 160.0 } else { 124.0 }) + if hive { u(if hive_label { 100.0 } else { 40.0 }) } else { 0.0 };
         let width = u(292.0).min((ui.available_width() - reserved - u(44.0)).max(110.0));
