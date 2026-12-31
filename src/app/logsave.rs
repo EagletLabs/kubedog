@@ -408,6 +408,7 @@ impl KubedogApp {
         // Test aid: the menu drawn open for a picture (a click does nothing there).
         if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_LOGDOWNLOAD").is_ok() {
             let (all, with) = counts(self);
+            dropdown::mark_open(ui);
             egui::Area::new(egui::Id::new("shot-log-download")).fixed_pos(r.response.rect.left_bottom() + egui::vec2(0.0, 4.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     let _ = self.log_download_menu(ui, all, with, busy, split);

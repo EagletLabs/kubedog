@@ -438,6 +438,7 @@ impl KubedogApp {
                 result,
                 rows: None,
                 how: None,
+                by_ns: None,
             }
         });
     }

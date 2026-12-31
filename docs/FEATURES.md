@@ -35,17 +35,23 @@ The short version is in the [README](../README.md). This is the whole list.
     what is sent to an AI. Its row stays, greyed, with no padlock, so a tick brings it back and it is read like a
     cluster just opened (the Incident Room and the Ai Agent count what they find as there before, not new). The
     last cluster in use can't be unticked (its tooltip says why). Unticking the cluster that was shown alone shows all
-    that are ticked. The top of the sidebar says "2 of 3 clusters". Which clusters are ticked is kept with the open
+    that are ticked. Unticking keeps the list filter and clears a namespace choice only if it was tied to the
+    cluster you unticked. Names selected across clusters stay selected, even when several clusters have the same
+    namespace name. The top of the sidebar says "2 of 3 clusters". Which clusters are ticked is kept with the open
     set, so after a restart ("Reconnect" at start) the same ones come back ticked and unticked; going back to the
     start page and opening again ticks all. A picture: `KUBEDOG_SHOT_ASIDE=name,name`.
   - The colour also marks the node cards of Cluster > Overview (each cluster's nodes together), the cluster cards
     under Resource Usage, and the "can't list" notes above a list. Settings > Clusters picks a cluster's colour
     (8 to choose from) and short name.
-- **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it. CPU and
-  memory open the nodes with the busiest first, warnings open Events with the warnings first.
+- **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it.
+  Pod, deployment and warning counts follow the selected namespaces. CPU and memory open the nodes with
+  the busiest first, warnings open Events with the warnings first.
+  An empty Events list shows no warnings once loaded. The overview says when Events are still loading,
+  and names the namespaces or clusters whose Events were refused or couldn't be read.
+  The order applies even when the column is hidden. Tiles based on Grafana open its list of nodes.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
-  - CPU and memory bars, a filter box and sorting.
+  - CPU and memory bars, a filter box and sorting. Back and Forward remember the list's sort column and direction.
   - **Lists stay current by themselves** (Settings > General > Refresh, "Follow changes instead of reading again",
     on to start with). The lists of the page in front are read once; after that the cluster tells Kubedog what
     changes, so nothing is read again every few seconds and a change shows at once. For that a kubectl keeps
@@ -726,7 +732,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Superpowers → Overview** shows available pages by category. Open a card or resume the last Superpower. Search reaches pages in folded groups. Categories without visible pages disappear.
   An amber dot indicates an unready pod in a supported component or S3 page. Counts use loaded Kubernetes pod conditions in the selected namespaces. Missing counts give no assurance about service health.
 - Kubedog remembers sidebar expansion, starred pages in the order added, Superpower switches, the last page, the last Superpower and namespace selections by active kubeconfig context. Each combination of ticked contexts has its own layout, independent of order. Focusing one context through the namespace filter keeps the combined layout.
-  Existing stars and switches seed new layouts. Settings changed before connecting set defaults for future layouts. Appearance stays global. Typed filters are kept only in memory while switching contexts.
+  Unticking a cluster can bring back the remaining combination's saved page, but the current namespace choices and list filter take precedence over its saved ones. Ticking the cluster again brings back the larger combination's saved page, namespaces and filter. Typed filters are kept only in memory.
+  Existing stars and switches seed new layouts. Settings changed before connecting set defaults for future layouts. Appearance stays global.
 - **Superpowers** includes tools discovered in the open clusters, including
   Monitoring, Postgres, Elasticsearch, Pulsar, S3 storage, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.
@@ -1180,7 +1187,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - New installations start with the Dark theme, Blue accent and Inter at size 16. Upgrades keep your appearance settings.
   - Back and Forward as in a browser: ⌘[ ⌘] or ⌘← ⌘→ (Alt+← Alt+→ elsewhere) and the mouse's side buttons, all the same as the ← on a page;
     on a Mac also two fingers sideways on the trackpad, if the system's "Swipe between pages" is on for two fingers. A table or log that can still scroll
-    that way scrolls instead, and while you edit YAML a swipe does nothing;
+    that way scrolls instead, and opening a dropdown, the bell, the Why panel or a YAML editor cancels the swipe;
   - picks up where you left off (clusters, page, namespace, zoom, window size);
   - themes Auto (follows the system), Dark, Light and Sand, and apart from that a colour for names,
     links and buttons: orange, blue, green, teal, purple, pink or grey;

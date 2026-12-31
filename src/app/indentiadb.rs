@@ -1723,6 +1723,7 @@ mod tests {
             result: Ok(vec![db("db-0", "StatefulSet", "db")]),
             rows: None,
             how: None,
+            by_ns: None,
         })
         .unwrap();
         a.handle_messages();

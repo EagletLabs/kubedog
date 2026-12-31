@@ -68,7 +68,7 @@ The gear in the upper-right corner opens **Settings** from any view. Click it ag
 
 1. **Pick a cluster.** Kubedog reads `KUBEDOGCONFIG`, then `KUBECONFIG`, then `~/.kube/config`. Add more files from the start page or explore the sample cluster.
 2. **Protect a cluster.** Click the lock next to a cluster to block changes for this session. Use **Settings → Clusters** to start protected or to sign in to AWS EKS or Google GKE.
-3. **Open Workloads → Overview.** Select a failing workload, inspect recent warnings, then open a pod’s logs. Use **Settings → Doctor** if a cluster or login is unavailable.
+3. **Open Workloads → Overview.** Select a failing workload, inspect recent warnings, then open a pod’s logs. Cluster → Overview also lets you choose namespaces and open Events from the warnings tile. Use **Settings → Doctor** if a cluster or login is unavailable.
 
 For additional diagnostics, install `helm` for Helm, `kubectl cnpg` for live Postgres status and `curl` for Elasticsearch and Pulsar.
 
@@ -78,7 +78,7 @@ If Rancher is outside the cluster, enter the HTTPS address in **Settings → Sup
 
 ## Why Kubedog
 
-- **Compare clusters.** Open several contexts together. Labels and colours identify each cluster, and you can temporarily hide one without disconnecting.
+- **Compare clusters.** Open several contexts together. Labels and colours identify each cluster. Hide one temporarily and keep the list filter and namespace choices for the others.
 - **Trace a failure.** Incident Room brings together recent changes, log errors, network reachability and drift from Git.
 - **Work with limited access.** Inspect the namespaces available to your account. Review the target cluster and resources before confirming a change.
 - **Keep AI optional.** Choose a provider and decide what it can receive. Enable the AI Agent per cluster to watch for persistent failures while Kubedog is open. Configure reporting channels separately.

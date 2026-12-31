@@ -500,7 +500,7 @@ mod tests {
             let items = if limited {
                 assert!(!may_list_how(&k, "shop", &known, "namespaces", true));
                 assert_eq!(limit_for(scope_from(&one(&known, "shop").lock().unwrap().may).unwrap(), false, "shop"), Some(vec!["shop".to_string()]));
-                get_in_namespaces_how(&k, "shop", Kind::Pods, &["shop".to_string()], true).unwrap().0
+                get_in_namespaces_how(&k, "shop", Kind::Pods, &["shop".to_string()], true, &mut NsRead::default()).unwrap().0
             } else {
                 assert_eq!(scope_from(&one(&known, "shop").lock().unwrap().may).map(|s| (s.all, s.secrets)), Some((true, true)));
                 live::read_direct(&k, "shop", Kind::Pods, None, true).unwrap().unwrap()

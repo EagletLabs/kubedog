@@ -262,6 +262,31 @@ struct ListState {
     early: Option<Early>,
     /// How the list was last read, for Settings.
     took: Option<kube::ListHow>,
+    /// The namespaces it was last read in, one by one; None when it was asked of the whole cluster at once.
+    by_ns: Option<NsRead>,
+}
+
+/// A list read namespace by namespace: where it was asked, and what went wrong where. The list itself has no
+/// error as long as one namespace could be read.
+#[derive(Default)]
+pub(crate) struct NsRead {
+    names: Vec<String>,
+    failed: Vec<(String, String)>,
+    /// Only the context's own namespace was asked, as the account may not read or name the others.
+    own_only: bool,
+}
+
+impl NsRead {
+    /// What reading one namespace gave, in place of what it gave before.
+    fn note(&mut self, ns: &str, error: Option<&String>) {
+        self.failed.retain(|f| f.0 != ns);
+        if !self.names.iter().any(|n| n == ns) {
+            self.names.push(ns.to_string());
+        }
+        if let Some(e) = error {
+            self.failed.push((ns.to_string(), e.clone()));
+        }
+    }
 }
 
 impl ListState {
@@ -341,6 +366,7 @@ struct ListCache {
 struct Nav {
     view: View,
     selected: Option<Selected>,
+    sort: (Option<String>, bool),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1268,11 +1294,12 @@ impl KubedogApp {
             if let Some(patterns) = limited {
                 let began = Instant::now();
                 let mut bytes = None;
+                let mut by_ns = None;
                 let result = if kind == Kind::Namespaces {
                     let may = reach.may_list_namespaces(k, &ctx);
                     limited_namespace_items(k, &ctx, &patterns, may)
                 } else if kind.namespaced() {
-                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, direct)).map(|(items, b)| {
+                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, direct, by_ns.insert(NsRead { own_only: reach.set.is_none(), ..Default::default() }))).map(|(items, b)| {
                         bytes = Some(b);
                         items
                     })
@@ -1291,13 +1318,13 @@ impl KubedogApp {
                 // How long it took is said in Doctor for these too. Nothing is followed from here.
                 let ms = (began.elapsed().as_millis() as u64).max(1);
                 let how = bytes.filter(|_| result.is_ok()).map(|bytes| kube::ListHow { rv: None, first_ms: ms, all_ms: ms, bytes });
-                return Msg::List { key, request, result, rows, how };
+                return Msg::List { key, request, result, rows, how, by_ns };
             }
             // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
             if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
                 let result = if kind == Kind::CustomResourceDefinitions { Ok(crds::discovered(k, &ctx)) } else { Err(scope::refusal(kind.resource())) };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, request, result, rows, how: None };
+                return Msg::List { key, request, result, rows, how: None, by_ns: None };
             }
             // Secrets are asked without their values (see secrets.rs).
             let [o, how] = secrets::output(kind);
@@ -1360,6 +1387,7 @@ impl KubedogApp {
             if result.is_err() {
                 how = None;
             }
+            let mut by_ns = None;
             // No right to list across namespaces: read the namespaces this account can see
             // (OpenShift lists them as projects), else the context's own namespace.
             if let Err(e) = &result {
@@ -1373,17 +1401,22 @@ impl KubedogApp {
                     } else if kind == Kind::CustomResourceDefinitions {
                         result = Ok(crds::discovered(k, &ctx));
                     } else if kind.namespaced() {
+                        let own_only = visible.is_none();
                         let tried = visible.map(|mut v| {
                             v.truncate(60);
-                            get_in_namespaces(k, &ctx, kind, &v)
+                            get_in_namespaces(k, &ctx, kind, &v, by_ns.insert(NsRead::default()))
                         });
                         result = match tried {
                             Some(Ok(items)) => Ok(items),
                             _ => {
                                 args.retain(|a| a != "--all-namespaces");
                                 args.push("-n".into());
-                                args.push(fallback_ns);
-                                k.run(&args).and_then(|j| secrets::items(kind, &j))
+                                args.push(fallback_ns.clone());
+                                let own = k.run(&args).and_then(|j| secrets::items(kind, &j));
+                                let by_ns = by_ns.get_or_insert_default();
+                                by_ns.own_only = own_only;
+                                by_ns.note(&fallback_ns, own.as_ref().err());
+                                own
                             }
                         };
                     }
@@ -1392,7 +1425,7 @@ impl KubedogApp {
             let rows = result.as_ref().ok().map(|items| {
                 Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>
             });
-            Msg::List { key, request, result, rows, how }
+            Msg::List { key, request, result, rows, how, by_ns }
         });
     }
 
@@ -1826,7 +1859,7 @@ impl KubedogApp {
                 }
                 // A cluster put aside in the sidebar: what was still on its way is dropped.
                 Msg::List { ref key, .. } | Msg::ListEarly { ref key, .. } if self.key_is_aside(key) => {}
-                Msg::List { key, request, result, rows, how } => {
+                Msg::List { key, request, result, rows, how, by_ns } => {
                     // A previous connection may still have a list in flight.
                     if request.is_some() && self.lists.get(&key).and_then(|l| l.request) != request
                     {
@@ -1839,6 +1872,7 @@ impl KubedogApp {
                     st.gen += 1;
                     st.fetched = Some(Instant::now());
                     st.early = None;
+                    st.by_ns = by_ns;
                     // Where a watch can go on from: only after a whole list, read the way a watch follows.
                     let mut from = None;
                     match result {
@@ -2545,6 +2579,10 @@ impl KubedogApp {
 
     /// The page behind an overview's tile, sorted by its column (highest first) if it names one.
     fn open_page(&mut self, (view, sort): dash::Page) {
+        if view == View::Observatory {
+            self.mon_open(monitoring::Tab::Nodes);
+            return;
+        }
         self.set_view(view);
         if let Some(col) = sort {
             self.sort = (Some(col.to_string()), false);
@@ -3046,13 +3084,13 @@ fn top_in_namespaces(k: &Kubectl, ctx: &str, names: &[String]) -> Result<String,
 }
 
 /// One kind of object from each of these namespaces, read side by side.
-fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Result<Vec<Value>, String> {
-    get_in_namespaces_how(k, ctx, kind, names, live::direct_for(k, ctx)).map(|x| x.0)
+fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], by_ns: &mut NsRead) -> Result<Vec<Value>, String> {
+    get_in_namespaces_how(k, ctx, kind, names, live::direct_for(k, ctx), by_ns).map(|x| x.0)
 }
 
 /// `direct`: each namespace's list by its path where the kind has one (never secrets).
-/// With the items: how many bytes kubectl gave for them.
-fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], direct: bool) -> Result<(Vec<Value>, u64), String> {
+/// With the items: how many bytes kubectl gave for them. `by_ns` gets each namespace's outcome.
+fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], direct: bool, by_ns: &mut NsRead) -> Result<(Vec<Value>, u64), String> {
     let results = read_namespaces(names, |ns| {
         let [o, how] = secrets::output(kind);
         let args: Vec<String> = vec!["--context".into(), ctx.into(), "-n".into(), ns.to_string(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
@@ -3061,7 +3099,8 @@ fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], d
     let mut items = vec![];
     let mut first_err = None;
     let (mut ok, mut bytes) = (0, 0);
-    for r in results {
+    for (ns, r) in names.iter().zip(results) {
+        by_ns.note(ns, r.as_ref().err());
         match r {
             Ok((mut v, b)) => {
                 ok += 1;
@@ -4932,13 +4971,29 @@ impl KubedogApp {
 
     // ---------------- navigation ----------------
 
+    fn current_nav(&self) -> Nav {
+        Nav {
+            view: self.view,
+            selected: self.selected.clone(),
+            sort: self.sort.clone(),
+        }
+    }
+
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
         if view == View::Hive && self.power_off("hive") {
             return;
         }
         let view = self.keda_alias(view);
-        let cur = Nav { view: self.view, selected: self.selected.clone() };
-        let next = Nav { view, selected: selected.clone() };
+        let cur = self.current_nav();
+        let next = Nav {
+            view,
+            selected,
+            sort: if view == self.view {
+                self.sort.clone()
+            } else {
+                (None, true)
+            },
+        };
         if cur == next {
             return;
         }
@@ -4952,12 +5007,12 @@ impl KubedogApp {
 
     fn apply_nav(&mut self, nav: Nav) {
         self.why = None;
+        self.sort = nav.sort;
         if self.view != nav.view {
             self.custom_sel = None;
             if matches!(nav.view, View::Op(_)) && matches!(self.view, View::Op(_)) {
                 self.powers.sel = None;
             }
-            self.sort = (None, true);
             // Filter link on: one filter for every page except Nodes, which keeps its own.
             // Off: each page loses its filter when you leave it.
             let from_nodes = self.view == View::Resource(Kind::Nodes);
@@ -5060,11 +5115,14 @@ impl KubedogApp {
             return;
         }
         if self.selected.is_some() {
-            let list = Nav { view: self.view, selected: None };
+            let list = Nav {
+                selected: None,
+                ..self.current_nav()
+            };
             if self.back.last() == Some(&list) {
                 self.back.pop();
             }
-            self.forward.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.forward.push(self.current_nav());
             self.apply_nav(list);
         } else if self.sub_page().is_some() {
             self.close_sub();
@@ -5081,14 +5139,14 @@ impl KubedogApp {
 
     fn go_back(&mut self) {
         if let Some(n) = self.back.pop() {
-            self.forward.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.forward.push(self.current_nav());
             self.apply_nav(n);
         }
     }
 
     fn go_forward(&mut self) {
         if let Some(n) = self.forward.pop() {
-            self.back.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.back.push(self.current_nav());
             self.apply_nav(n);
         }
     }
@@ -5336,6 +5394,7 @@ impl KubedogApp {
                             // Test aid: draw the cluster-grouped namespace menu open for a screenshot.
                             if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_NSMENU").is_ok() {
                                 let at = ui.min_rect().left_bottom() + egui::vec2(0.0, 6.0);
+                                dropdown::mark_open(ui);
                                 egui::Area::new(egui::Id::new("shot-nsmenu")).fixed_pos(at).show(ui.ctx(), |ui| {
                                     Frame::popup(ui.style()).show(ui, |ui| {
                                         ui.set_width(240.0);
@@ -5412,6 +5471,7 @@ impl KubedogApp {
                     // Test aid: draw the menu open for a screenshot (changes go nowhere; nothing is saved).
                     if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_PICKER").is_ok() {
                         let mut he = self.prefs.hide_empty_columns;
+                        dropdown::mark_open(ui);
                         egui::Area::new(egui::Id::new("shot-picker")).pivot(egui::Align2::RIGHT_TOP).fixed_pos(b.rect.right_bottom() + egui::vec2(0.0, 4.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                             Frame::popup(ui.style()).show(ui, |ui| {
                                 let _ = columns::column_menu(ui, &order, |n| on.contains(n), changed, &mut he);
@@ -5537,7 +5597,13 @@ impl KubedogApp {
         });
 
         let default_sort = if kind == Kind::Events { "Last Seen" } else { "Name" };
-        let sort_col = self.sort.0.clone().filter(|c| layout.contains(&c.as_str())).unwrap_or_else(|| default_sort.to_string());
+        // A tile can sort by a column the user has hidden.
+        let sort_col = self
+            .sort
+            .0
+            .clone()
+            .filter(|c| layout.contains(&c.as_str()) || all_cols.contains(&c.as_str()))
+            .unwrap_or_else(|| default_sort.to_string());
         let asc = self.sort.1;
         let has_usage = all_cols.contains(&"CPU Usage");
         // Everything the filtered, sorted rows depend on.
@@ -6344,8 +6410,13 @@ impl KubedogApp {
     /// Cluster overview: health bars per kind, resource usage
     /// per context, nodes above a usage threshold.
     fn cluster_overview(&mut self, ui: &mut Ui) {
-        self.header(ui, false, None, false);
-        let ctxs = self.active.clone();
+        self.header(ui, true, None, false);
+        let ctxs: Vec<_> = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .cloned()
+            .collect();
         let rows_of = |s: &Self, k: Kind| -> Option<Vec<Row>> {
             let mut out = vec![];
             let mut any = false;
@@ -6586,7 +6657,12 @@ impl KubedogApp {
     /// Workloads overview.
     fn workloads_overview(&mut self, ui: &mut Ui) {
         self.header(ui, true, None, false);
-        let ctxs = self.active.clone();
+        let ctxs: Vec<_> = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .cloned()
+            .collect();
         let ns = self.ns_filter.clone();
         let rows_of = |s: &Self, k: Kind| -> Option<Vec<(String, Row)>> {
             let mut out = vec![];
