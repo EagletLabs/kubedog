@@ -339,6 +339,7 @@ struct ListCache {
 struct Nav {
     view: View,
     selected: Option<Selected>,
+    sort: (Option<String>, bool),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -4889,10 +4890,26 @@ impl KubedogApp {
 
     // ---------------- navigation ----------------
 
+    fn current_nav(&self) -> Nav {
+        Nav {
+            view: self.view,
+            selected: self.selected.clone(),
+            sort: self.sort.clone(),
+        }
+    }
+
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
         let view = self.keda_alias(view);
-        let cur = Nav { view: self.view, selected: self.selected.clone() };
-        let next = Nav { view, selected: selected.clone() };
+        let cur = self.current_nav();
+        let next = Nav {
+            view,
+            selected,
+            sort: if view == self.view {
+                self.sort.clone()
+            } else {
+                (None, true)
+            },
+        };
         if cur == next {
             return;
         }
@@ -4906,12 +4923,12 @@ impl KubedogApp {
 
     fn apply_nav(&mut self, nav: Nav) {
         self.why = None;
+        self.sort = nav.sort;
         if self.view != nav.view {
             self.custom_sel = None;
             if matches!(nav.view, View::Op(_)) && matches!(self.view, View::Op(_)) {
                 self.powers.sel = None;
             }
-            self.sort = (None, true);
             // Filter link on: one filter for every page except Nodes, which keeps its own.
             // Off: each page loses its filter when you leave it.
             let from_nodes = self.view == View::Resource(Kind::Nodes);
@@ -5014,11 +5031,14 @@ impl KubedogApp {
             return;
         }
         if self.selected.is_some() {
-            let list = Nav { view: self.view, selected: None };
+            let list = Nav {
+                selected: None,
+                ..self.current_nav()
+            };
             if self.back.last() == Some(&list) {
                 self.back.pop();
             }
-            self.forward.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.forward.push(self.current_nav());
             self.apply_nav(list);
         } else if self.sub_page().is_some() {
             self.close_sub();
@@ -5035,14 +5055,14 @@ impl KubedogApp {
 
     fn go_back(&mut self) {
         if let Some(n) = self.back.pop() {
-            self.forward.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.forward.push(self.current_nav());
             self.apply_nav(n);
         }
     }
 
     fn go_forward(&mut self) {
         if let Some(n) = self.forward.pop() {
-            self.back.push(Nav { view: self.view, selected: self.selected.clone() });
+            self.back.push(self.current_nav());
             self.apply_nav(n);
         }
     }

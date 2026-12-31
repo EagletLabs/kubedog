@@ -47,7 +47,7 @@ The short version is in the [README](../README.md). This is the whole list.
   The order applies even when the column is hidden. Tiles based on Grafana open its list of nodes.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
-  - CPU and memory bars, a filter box and sorting.
+  - CPU and memory bars, a filter box and sorting. Back and Forward remember the list's sort column and direction.
   - **Lists stay current by themselves** (Settings > General > Refresh, "Follow changes instead of reading again",
     on to start with). The lists of the page in front are read once; after that the cluster tells Kubedog what
     changes, so nothing is read again every few seconds and a change shows at once. For that a kubectl keeps

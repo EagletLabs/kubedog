@@ -719,6 +719,18 @@ mod tests {
     }
 
     #[test]
+    fn overview_sort_survives_back_and_forward() {
+        let mut app = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        app.view = View::ClusterOverview;
+        app.open_page((View::Resource(Kind::Events), Some("Type")));
+        app.go_back();
+        assert_eq!(app.view, View::ClusterOverview);
+        app.go_forward();
+        assert_eq!(app.view, View::Resource(Kind::Events));
+        assert_eq!(app.sort, (Some("Type".into()), false));
+    }
+
+    #[test]
     fn layout_helpers() {
         assert_eq!(columns_for(1500.0, 170.0, 14.0, 6), 6);
         assert_eq!(columns_for(1300.0, 150.0, 12.0, 9), 5);
