@@ -5310,6 +5310,7 @@ impl KubedogApp {
                             // Test aid: draw the cluster-grouped namespace menu open for a screenshot.
                             if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_NSMENU").is_ok() {
                                 let at = ui.min_rect().left_bottom() + egui::vec2(0.0, 6.0);
+                                dropdown::mark_open(ui);
                                 egui::Area::new(egui::Id::new("shot-nsmenu")).fixed_pos(at).show(ui.ctx(), |ui| {
                                     Frame::popup(ui.style()).show(ui, |ui| {
                                         ui.set_width(240.0);
@@ -5386,6 +5387,7 @@ impl KubedogApp {
                     // Test aid: draw the menu open for a screenshot (changes go nowhere; nothing is saved).
                     if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_PICKER").is_ok() {
                         let mut he = self.prefs.hide_empty_columns;
+                        dropdown::mark_open(ui);
                         egui::Area::new(egui::Id::new("shot-picker")).pivot(egui::Align2::RIGHT_TOP).fixed_pos(b.rect.right_bottom() + egui::vec2(0.0, 4.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                             Frame::popup(ui.style()).show(ui, |ui| {
                                 let _ = columns::column_menu(ui, &order, |n| on.contains(n), changed, &mut he);

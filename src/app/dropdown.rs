@@ -64,6 +64,11 @@ pub(super) fn list_open(ctx: &egui::Context) -> bool {
         == Some(ctx.cumulative_pass_nr())
 }
 
+pub(super) fn mark_open(ui: &Ui) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("dropdown-pass"), pass));
+}
+
 pub(super) fn list(
     ui: &mut Ui,
     field: &egui::Response,
@@ -71,8 +76,7 @@ pub(super) fn list(
     title: &str,
     contents: impl FnOnce(&mut Ui),
 ) -> egui::Rect {
-    let pass = ui.ctx().cumulative_pass_nr();
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("dropdown-pass"), pass));
+    mark_open(ui);
     let pos = field.rect.left_bottom() + egui::vec2(0.0, ui.spacing().menu_spacing);
     egui::Area::new(field.id.with(id))
         .order(egui::Order::Foreground)

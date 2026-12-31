@@ -1139,7 +1139,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - New installations start with the Dark theme, Blue accent and Inter at size 16. Upgrades keep your appearance settings.
   - Back and Forward as in a browser: ⌘[ ⌘] or ⌘← ⌘→ (Alt+← Alt+→ elsewhere) and the mouse's side buttons, all the same as the ← on a page;
     on a Mac also two fingers sideways on the trackpad, if the system's "Swipe between pages" is on for two fingers. A table or log that can still scroll
-    that way scrolls instead, and opening a dropdown or editing YAML cancels the swipe;
+    that way scrolls instead, and opening a dropdown, the bell, the Why panel or a YAML editor cancels the swipe;
   - picks up where you left off (clusters, page, namespace, zoom, window size);
   - themes Auto (follows the system), Dark, Light and Sand, and apart from that a colour for names,
     links and buttons: orange, blue, green, teal, purple, pink or grey;

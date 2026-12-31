@@ -67,6 +67,8 @@ impl KubedogApp {
     pub(super) fn swipe_ui(&mut self, ctx: &egui::Context, page: egui::Rect) {
         // If a menu closes before the fingers lift, the rest of that swipe still belongs to it.
         if !self.connected
+            || self.feed.open
+            || self.why.is_some()
             || self.dialog.is_some()
             || self.palette.is_some()
             || self.yaml_edit.is_some()
@@ -176,6 +178,55 @@ mod tests {
         frame(&mut app, false, vec![ev(Ph::Move, 150.0, 0.0, t)]);
         frame(&mut app, false, vec![ev(Ph::End, 0.0, 0.0, t)]);
         assert_eq!(app.view, View::ClusterOverview);
+    }
+
+    fn swipe_over_panel(open: impl FnOnce(&mut KubedogApp)) {
+        let ctx = egui::Context::default();
+        let mut app = KubedogApp::new(ctx.clone(), Some("none".into()));
+        app.demo = true;
+        app.connected = true;
+        app.load_demo();
+        app.view = View::ClusterOverview;
+        app.set_view(View::Resource(Kind::Pods));
+        let frame = |app: &mut KubedogApp, phase, x| {
+            let input = egui::RawInput {
+                events: vec![ev(phase, x, 0.0, From::Trackpad)],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.feed_window(ui.ctx());
+                app.why_panel(ui.ctx());
+                app.swipe_ui(ui.ctx(), ui.max_rect());
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Ph::Start, 0.0);
+        open(&mut app);
+        frame(&mut app, Ph::Move, 150.0);
+        assert!(app.swipe.way().is_none());
+        app.feed.open = false;
+        app.why = None;
+        frame(&mut app, Ph::Move, 150.0);
+        frame(&mut app, Ph::End, 0.0);
+        assert_eq!(app.view, View::Resource(Kind::Pods));
+    }
+
+    #[test]
+    fn overview_swipe_over_the_bell() {
+        swipe_over_panel(|app| app.feed.open = true);
+    }
+
+    #[test]
+    fn overview_swipe_over_why() {
+        swipe_over_panel(|app| {
+            let pod = Selected {
+                ctx: "demo-cluster".into(),
+                kind: Kind::Pods,
+                ns: "shop".into(),
+                name: "worker-5c9d8-mm2kd".into(),
+            };
+            app.open_why(pod, egui::Pos2::ZERO);
+        });
     }
 
     #[test]
