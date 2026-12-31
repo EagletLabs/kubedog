@@ -35,7 +35,9 @@ The short version is in the [README](../README.md). This is the whole list.
     what is sent to an AI. Its row stays, greyed, with no padlock, so a tick brings it back and it is read like a
     cluster just opened (the Incident Room and the Ai Agent count what they find as there before, not new). The
     last cluster in use can't be unticked (its tooltip says why). Unticking the cluster that was shown alone shows all
-    that are ticked. The top of the sidebar says "2 of 3 clusters". Which clusters are ticked is kept with the open
+    that are ticked. Unticking keeps the list filter and clears a namespace choice only if it was tied to the
+    cluster you unticked. Names selected across clusters stay selected, even when several clusters have the same
+    namespace name. The top of the sidebar says "2 of 3 clusters". Which clusters are ticked is kept with the open
     set, so after a restart ("Reconnect" at start) the same ones come back ticked and unticked; going back to the
     start page and opening again ticks all. A picture: `KUBEDOG_SHOT_ASIDE=name,name`.
   - The colour also marks the node cards of Cluster > Overview (each cluster's nodes together), the cluster cards
@@ -723,7 +725,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Superpowers → Overview** shows available pages by category. Open a card or resume the last Superpower. Search reaches pages in folded groups. Categories without visible pages disappear.
   An amber dot indicates an unready pod in a supported component or S3 page. Counts use loaded Kubernetes pod conditions in the selected namespaces. Missing counts give no assurance about service health.
 - Kubedog remembers sidebar expansion, starred pages in the order added, Superpower switches, the last page, the last Superpower and namespace selections by active kubeconfig context. Each combination of ticked contexts has its own layout, independent of order. Focusing one context through the namespace filter keeps the combined layout.
-  Existing stars and switches seed new layouts. Settings changed before connecting set defaults for future layouts. Appearance stays global. Typed filters are kept only in memory while switching contexts.
+  Unticking a cluster can bring back the remaining combination's saved page, but the current namespace choices and list filter take precedence over its saved ones. Ticking the cluster again brings back the larger combination's saved page, namespaces and filter. Typed filters are kept only in memory.
+  Existing stars and switches seed new layouts. Settings changed before connecting set defaults for future layouts. Appearance stays global.
 - **Superpowers** includes tools discovered in the open clusters, including
   Monitoring, Postgres, Elasticsearch, Pulsar, S3 storage, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.

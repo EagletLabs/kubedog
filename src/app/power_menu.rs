@@ -550,6 +550,43 @@ mod tests {
         a
     }
     #[test]
+    fn unticking_keeps_the_current_filters_and_reticking_restores_the_combination() {
+        let mut a = app();
+        a.search = "old".into();
+        a.record_layout(&Session {
+            view: "Deployments".into(),
+            ns: Some("old".into()),
+            ..Default::default()
+        });
+        a.active.push("web".into());
+        a.switch_layout();
+        a.view = View::Resource(Kind::Pods);
+        a.search = "api".into();
+        a.ns_ctx = Some("shop".into());
+        a.ns_filter = Some("orders".into());
+        a.record_layout(&Session {
+            view: view_name(a.view),
+            ns: a.ns_filter.clone(),
+            ns_ctx: a.ns_ctx.clone(),
+            ..Default::default()
+        });
+
+        a.tick_cluster("web", false);
+        assert_eq!(a.search, "api");
+        assert_eq!(a.ns_filter.as_deref(), Some("orders"));
+        assert!(a.ns_ctx.is_none());
+        assert_eq!(a.view, View::Resource(Kind::Deployments));
+
+        a.search = "changed".into();
+        a.ns_filter = None;
+        a.tick_cluster("web", true);
+        assert_eq!(a.view, View::Resource(Kind::Pods));
+        assert_eq!(a.search, "api");
+        assert_eq!(a.ns_filter.as_deref(), Some("orders"));
+        assert_eq!(a.ns_ctx.as_deref(), Some("shop"));
+    }
+
+    #[test]
     fn separate_clusters_and_combinations_round_trip() {
         let mut a = app();
         a.prefs.layouts.get_mut(&a.layout_key).unwrap().powers_by_name = true;

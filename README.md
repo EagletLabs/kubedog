@@ -78,7 +78,7 @@ If Rancher is outside the cluster, enter the HTTPS address in **Settings → Sup
 
 ## Why Kubedog
 
-- **Compare clusters.** Open several contexts together. Labels and colours identify each cluster, and you can temporarily hide one without disconnecting.
+- **Compare clusters.** Open several contexts together. Labels and colours identify each cluster. Hide one temporarily and keep the list filter and namespace choices for the others.
 - **Trace a failure.** Incident Room brings together recent changes, log errors, network reachability and drift from Git.
 - **Work with limited access.** Inspect the namespaces available to your account. Review the target cluster and resources before confirming a change.
 - **Keep AI optional.** Choose a provider and decide what it can receive. Enable the AI Agent per cluster to watch for persistent failures while Kubedog is open. Configure reporting channels separately.

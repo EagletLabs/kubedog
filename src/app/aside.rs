@@ -112,7 +112,17 @@ impl KubedogApp {
         }
         self.ns_ctx = alone_after(self.ns_ctx.take(), &self.active);
         self.split_keep_clusters();
+        // Keep the remaining namespace choice and list filter over the smaller layout's saved ones.
+        // The larger layout still needs its own copy of the filter when the cluster is ticked again.
+        let ns = self.ns_filter.take();
+        let multi = std::mem::take(&mut self.ns_multi);
+        let focus = self.ns_ctx.take();
+        let search = self.search.clone();
         self.switch_layout();
+        self.ns_filter = ns;
+        self.ns_multi = multi;
+        self.ns_ctx = focus;
+        self.search = search;
         self.keep_open_set();
         self.refresh_current(false);
     }
@@ -172,6 +182,35 @@ mod tests {
     fn put_list(a: &mut KubedogApp, ctx: &str) {
         a.lists.insert(KubedogApp::list_key(ctx, Kind::Pods), ListState { fetched: Some(Instant::now()), ..Default::default() });
         a.namespaces.insert(ctx.into(), v(&["default"]));
+    }
+
+    #[test]
+    fn unticking_keeps_shared_namespace_names_and_the_list_filter() {
+        let mut a = app(&["a", "b"]);
+        a.select_layout();
+        a.namespaces.insert("a".into(), v(&["shop", "web"]));
+        a.namespaces.insert("b".into(), v(&["shop"]));
+        a.set_ns_choice(v(&["shop", "web"]));
+        a.search = "api".into();
+        a.tick_cluster("b", false);
+        assert_eq!(a.ns_multi, v(&["shop", "web"]));
+        assert_eq!(a.search, "api");
+    }
+
+    #[test]
+    fn unticking_drops_only_a_namespace_scoped_to_that_cluster() {
+        let mut a = app(&["a", "b", "c"]);
+        a.select_layout();
+        a.ns_ctx = Some("a".into());
+        a.ns_filter = Some("shop".into());
+        a.search = "api".into();
+        a.tick_cluster("c", false);
+        assert_eq!(a.ns_ctx.as_deref(), Some("a"));
+        assert_eq!(a.ns_filter.as_deref(), Some("shop"));
+        assert_eq!(a.search, "api");
+        a.tick_cluster("a", false);
+        assert!(a.ns_ctx.is_none() && !a.ns_any());
+        assert_eq!(a.search, "api");
     }
 
     #[test]
