@@ -42,7 +42,7 @@ fn version(m: &Model) -> Option<String> {
 }
 
 /// Summary tiles and a card for every instance. Returns the one clicked.
-pub(super) fn front(ui: &mut Ui, models: &[Model], multi: bool) -> Option<PgId> {
+pub(super) fn front(ui: &mut Ui, models: &[Model], multi: bool) -> Option<Id> {
     let count = |f: &dyn Fn(&Model) -> bool| models.iter().filter(|m| f(m)).count();
     let words = |l: &[(usize, &str)]| l.iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(" · ");
     let state = |s: State| count(&|m| m.verdict.state == s);
@@ -92,7 +92,7 @@ fn card_face(ui: &Ui, r: egui::Rect, m: &Model, multi: bool, hovered: bool) {
     let left = paint_pill(ui, right, r.top() + u(24.0), m.verdict.state.word(), col);
     text_at(ui, x, r.top() + u(24.0), &m.f.id.name, 16.0, TEXT_DEFAULT(), left - x - u(10.0));
     let place = if multi { format!("{} · {}", m.f.id.ns, ctx_label(&m.f.id.ctx)) } else { m.f.id.ns.clone() };
-    text_at(ui, x, r.top() + u(46.0), &place, 12.0, TEXT_SUBTLE(), w);
+    text_at(ui, x, r.top() + u(46.0), &format!("{} · {place}", m.f.id.kind), 12.0, TEXT_SUBTLE(), w);
     let left = paint_pill(ui, right, r.top() + u(50.0), edition_word(m), edition_color(m));
     let mut facts = vec![format!("{} of {} ready", m.f.up(), m.f.all())];
     facts.extend(m.f.mode.words(m.f.all()));
@@ -120,7 +120,7 @@ fn card_face(ui: &Ui, r: egui::Rect, m: &Model, multi: bool, hovered: bool) {
 pub(super) fn top(ui: &mut Ui, m: &Model, acts: &mut Acts) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} /", m.f.id.ns)).size(z(20.0)).color(TEXT_SUBTLE()));
-        ui.label(RichText::new(&m.f.id.name).size(z(20.0)).color(TEXT_DEFAULT()));
+        ui.label(RichText::new(format!("{} {}", m.f.id.kind, m.f.id.name)).size(z(20.0)).color(TEXT_DEFAULT()));
         pill(ui, &format!("IndentiaDB {}", edition_word(m)), edition_color(m));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if m.allowed && !askable(&m.f).is_empty() {

@@ -1009,7 +1009,9 @@ The short version is in the [README](../README.md). This is the whole list.
   pods, whether its operator made them or not:
   - **Found by:** an image named `indentiadb` or `indentiagraph` (also with `-enterprise`, `-community` or `-trial`), or
     the command `indentiagraph serve`. The operator, a router and a Job's pods aren't one. A StatefulSet or Deployment
-    with 0 replicas is shown as Switched off.
+    with 0 replicas is shown as Switched off. Kubedog follows the controlling ReplicaSet to its Deployment when
+    it can read that parent. Otherwise the ReplicaSet stays separate. Permission belongs to one workload and
+    a replacement with the same name needs its own permission.
   - **Edition:** what the server says of itself, once you let Kubedog look inside; until then the name of its image
     (`indentiadb` is the Community Edition, `indentiagraph` is Enterprise), and the page says which of the two it is.
   - **Mode:** single node, HA with its number of nodes, or a cluster too small for HA. The server decides that by

@@ -801,7 +801,7 @@ pub struct KubedogApp {
     /// The Redis or Valkey instance open on the Redis superpower's page.
     redis_sel: Option<pg::PgId>,
     /// The IndentiaDB open on its superpower's page.
-    idb_sel: Option<pg::PgId>,
+    idb_sel: Option<indentiadb::Id>,
     dex: dex::Dex,
     hive: hive::Hive,
     pod: pod::PodPage,
@@ -8731,7 +8731,11 @@ impl KubedogApp {
             }
             if self.connected && page == "idbmodel" && self.idb_sel.is_none() {
                 if let Some(ctx) = self.active.first().cloned() {
-                    self.idb_sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
+                    self.idb_sel = self.idb_picture(
+                        &ctx,
+                        self.ns_filter.as_deref().unwrap_or_default(),
+                        &std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default(),
+                    );
                     self.refresh_current(true);
                 }
             }

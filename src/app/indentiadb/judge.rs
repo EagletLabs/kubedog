@@ -316,7 +316,20 @@ mod tests {
             let p = json!({ "metadata": { "name": format!("graph-{i}") }, "spec": { "volumes": [{ "name": "d", "persistentVolumeClaim": { "claimName": format!("d-{i}") } }] }, "status": { "conditions": [{ "type": "Ready", "status": "True" }], "containerStatuses": [{ "name": "db", "ready": true, "restartCount": 0 }] } });
             super::super::pod_of(&p, &json!({ "name": "db", "volumeMounts": [{ "name": "d" }] }))
         };
-        Found { id: PgId { ctx: "c".into(), ns: "shop".into(), name: "graph".into() }, image: "x/indentiagraph:1".into(), pods: (0..pods).map(pod).collect(), want: Some(pods), http: Some(7001), https: false, search: None, memory_limit: None, made_by: None, source: Default::default(), env: Default::default(), mode: Default::default() }
+        Found {
+            id: crate::app::indentiadb::tests::test_id(),
+            image: "x/indentiagraph:1".into(),
+            pods: (0..pods).map(pod).collect(),
+            want: Some(pods),
+            http: Some(7001),
+            https: false,
+            search: None,
+            memory_limit: None,
+            made_by: None,
+            source: Default::default(),
+            env: Default::default(),
+            mode: Default::default(),
+        }
     }
 
     fn first(f: &Found, e: Edition, l: Option<&Licence>, d: Option<&Value>) -> (State, Tone, String) {

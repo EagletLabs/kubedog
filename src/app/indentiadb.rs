@@ -42,10 +42,32 @@ struct Pod {
     end: Option<end::End>,
 }
 
+/// Keep the display name separate from the identity that grants access.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Id {
+    pub object: PgId,
+    kind: String,
+    uid: String,
+}
+
+impl std::ops::Deref for Id {
+    type Target = PgId;
+    fn deref(&self) -> &PgId {
+        &self.object
+    }
+}
+
+fn controller(m: &Value) -> Option<&Value> {
+    m["ownerReferences"]
+        .as_array()?
+        .iter()
+        .find(|r| r["controller"] == true)
+}
+
 /// One instance: the pods of one workload.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Found {
-    id: PgId,
+    id: Id,
     image: String,
     pods: Vec<Pod>,
     /// The pods its workload asks for, when that's read.
@@ -141,7 +163,13 @@ fn pod_of(p: &Value, c: &Value) -> Pod {
     Pod { p: redis::pod_of(p, c, redis::Role::Server), note, stopped, end: status.and_then(end::of) }
 }
 
-fn new_found(id: PgId, spec: &Value, c: &Value, want: Option<usize>, made_by: Option<(String, String)>) -> Found {
+fn new_found(
+    id: Id,
+    spec: &Value,
+    c: &Value,
+    want: Option<usize>,
+    made_by: Option<(String, String)>,
+) -> Found {
     let (http, https, search) = ports_of(c);
     Found {
         id,
@@ -159,45 +187,97 @@ fn new_found(id: PgId, spec: &Value, c: &Value, want: Option<usize>, made_by: Op
     }
 }
 
-/// The instances of a cluster: the pods of one workload together, and the workloads that have no pod (switched off by
-/// 0 replicas, or none could be made). `owners` are the StatefulSets and Deployments.
-fn find(ctx: &str, pods: &[Value], owners: &[&Value]) -> Vec<Found> {
+/// Follow only controller references. An unread ReplicaSet stays separate, even if its name looks generated.
+fn find(ctx: &str, pods: &[Value], owners: &[(&str, &Value)]) -> Vec<Found> {
     let mut out: Vec<Found> = vec![];
-    let id = |ns: &str, name: &str| PgId { ctx: ctx.into(), ns: ns.into(), name: name.into() };
-    let owner = |ns: &str, name: &str| owners.iter().find(|w| w["metadata"]["name"] == name && w["metadata"]["namespace"] == ns);
+    let id = |ns: &str, kind: &str, m: &Value| Id {
+        object: PgId {
+            ctx: ctx.into(),
+            ns: ns.into(),
+            name: m["name"].as_str().unwrap_or_default().into(),
+        },
+        kind: kind.into(),
+        uid: m["uid"].as_str().unwrap_or_default().into(),
+    };
+    let mut by_id = HashMap::new();
+    for &(kind, w) in owners {
+        let m = &w["metadata"];
+        by_id.insert(id(m["namespace"].as_str().unwrap_or_default(), kind, m), w);
+    }
+    let parent = |ns: &str, m: &Value| {
+        let r = controller(m)?;
+        let kind = r["kind"].as_str()?;
+        if !r["apiVersion"].as_str()?.starts_with("apps/")
+            || !matches!(
+                kind,
+                "ReplicaSet" | "StatefulSet" | "Deployment" | "DaemonSet"
+            )
+        {
+            return None;
+        }
+        r["uid"].as_str().filter(|s| !s.is_empty())?;
+        r["name"].as_str()?;
+        Some(id(ns, kind, r))
+    };
+    let replicas = |w: &Value| w["spec"]["replicas"].as_u64().unwrap_or(1) as usize;
+    let made = |w: &Value| {
+        controller(&w["metadata"])
+            .and_then(|o| Some((o["kind"].as_str()?.into(), o["name"].as_str()?.into())))
+    };
+    let mut index = HashMap::new();
     for p in pods.iter().filter(|p| !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))) {
-        let Some(c) = server(p) else { continue };
         let m = &p["metadata"];
-        let (ns, name) = (m["namespace"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""));
-        let o = &m["ownerReferences"][0];
-        let on = o["name"].as_str().unwrap_or(name);
-        let workload = match o["kind"].as_str() {
-            Some("ReplicaSet") => on.rsplit_once('-').map(|x| x.0).unwrap_or(on),
-            Some("Job") => continue,
-            _ => on,
-        };
-        let id = id(ns, workload);
-        let at = out.iter().position(|f| f.id == id).unwrap_or_else(|| {
-            let want = owner(ns, workload).map(|w| w["spec"]["replicas"].as_u64().unwrap_or(1) as usize);
-            out.push(new_found(id, &p["spec"], c, want, redis::made_by(p, workload, owners)));
+        if controller(m).is_some_and(|o| o["kind"] == "Job") {
+            continue;
+        }
+        let Some(c) = server(p) else { continue };
+        let ns = m["namespace"].as_str().unwrap_or_default();
+        let mut workload = parent(ns, m).unwrap_or_else(|| id(ns, "Pod", m));
+        if workload.kind == "ReplicaSet" {
+            if let Some(dep) = by_id
+                .get(&workload)
+                .and_then(|rs| parent(ns, &rs["metadata"]))
+                .filter(|o| o.kind == "Deployment")
+            {
+                workload = dep;
+            }
+        }
+        let at = *index.entry(workload.clone()).or_insert_with(|| {
+            let w = by_id.get(&workload).copied();
+            out.push(new_found(
+                workload,
+                &p["spec"],
+                c,
+                w.map(replicas),
+                w.and_then(made),
+            ));
             out.len() - 1
         });
         out[at].pods.push(pod_of(p, c));
     }
-    for w in owners {
-        let m = &w["metadata"];
-        let (ns, name) = (m["namespace"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""));
-        let Some(c) = server(&w["spec"]["template"]) else { continue };
-        let id = id(ns, name);
-        if !out.iter().any(|f| f.id == id) {
-            let made = m["ownerReferences"].as_array().into_iter().flatten().find(|o| o["controller"] == true).and_then(|o| Some((o["kind"].as_str()?.to_string(), o["name"].as_str()?.to_string())));
-            out.push(new_found(id, &w["spec"]["template"]["spec"], c, Some(w["spec"]["replicas"].as_u64().unwrap_or(1) as usize), made));
+    for (id, w) in by_id {
+        if index.contains_key(&id)
+            || (id.kind == "ReplicaSet" && controller(&w["metadata"]).is_some())
+        {
+            continue;
+        }
+        if let Some(c) = server(&w["spec"]["template"]) {
+            out.push(new_found(
+                id,
+                &w["spec"]["template"]["spec"],
+                c,
+                Some(replicas(w)),
+                made(w),
+            ));
         }
     }
     for f in &mut out {
         f.pods.sort_by(|a, b| a.p.name.cmp(&b.p.name));
     }
-    out.sort_by(|a, b| (&a.id.ns, &a.id.name).cmp(&(&b.id.ns, &b.id.name)));
+    out.sort_by(|a, b| {
+        (&a.id.ns, &a.id.name, &a.id.kind, &a.id.uid)
+            .cmp(&(&b.id.ns, &b.id.name, &b.id.kind, &b.id.uid))
+    });
     out
 }
 
@@ -249,7 +329,12 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
 
 /// The pods that can be asked: the ready ones, and the ones that run and say they aren't ready.
 fn askable(f: &Found) -> Vec<&Pod> {
-    f.pods.iter().filter(|p| f.http.is_some() && (p.p.ready || p.p.state == "Not ready")).collect()
+    f.pods
+        .iter()
+        .filter(|p| {
+            !f.id.uid.is_empty() && f.http.is_some() && (p.p.ready || p.p.state == "Not ready")
+        })
+        .collect()
 }
 
 /// Asks each pod (six at most), without a login, for what it tells anyone.
@@ -316,10 +401,20 @@ struct Model {
 
 impl KubedogApp {
     fn idbs(&self, ctx: &str) -> Vec<Found> {
-        let items = |k: Kind| self.lists.get(&Self::list_key(ctx, k)).map(|l| l.items.iter().collect::<Vec<_>>()).unwrap_or_default();
         // Workloads often come in before the pods: without the pods, each would seem to have none.
         let Some(pods) = self.lists.get(&Self::list_key(ctx, Kind::Pods)).filter(|l| l.fetched.is_some()) else { return vec![] };
-        let owners: Vec<&Value> = if pods.error.is_some() { vec![] } else { items(Kind::StatefulSets).into_iter().chain(items(Kind::Deployments)).collect() };
+        let mut owners = vec![];
+        if pods.error.is_none() {
+            for (kind, name) in [
+                (Kind::StatefulSets, "StatefulSet"),
+                (Kind::Deployments, "Deployment"),
+                (Kind::ReplicaSets, "ReplicaSet"),
+            ] {
+                if let Some(l) = self.readable_list(ctx, kind) {
+                    owners.extend(l.items.iter().map(|w| (name, w)));
+                }
+            }
+        }
         find(ctx, &pods.items, &owners)
     }
 
@@ -335,11 +430,21 @@ impl KubedogApp {
         yes
     }
 
-    fn idb_key(id: &PgId) -> String {
-        format!("idb|{}|{}|{}", id.ctx, id.ns, id.name)
+    fn idb_key(id: &Id) -> String {
+        format!(
+            "idb|{}|{}|{}|{}|{}",
+            id.ctx, id.ns, id.kind, id.name, id.uid
+        )
     }
 
-    fn idb_found(&self, id: &PgId) -> Option<Found> {
+    pub(super) fn idb_picture(&self, ctx: &str, ns: &str, name: &str) -> Option<Id> {
+        self.idbs(ctx)
+            .into_iter()
+            .find(|f| f.id.ns == ns && f.id.name == name)
+            .map(|f| f.id)
+    }
+
+    fn idb_found(&self, id: &Id) -> Option<Found> {
         self.idbs(&id.ctx).into_iter().find(|f| f.id == *id)
     }
 
@@ -429,7 +534,8 @@ impl KubedogApp {
             }
             return;
         }
-        if let Some(f) = open {
+        if self.idb_sel.is_some() {
+            let Some(f) = open else { return };
             if !askable(&f).is_empty() {
                 self.serve(&Self::idb_key(&f.id), force, move |k| fetch(k, &f));
             }
@@ -470,7 +576,7 @@ impl KubedogApp {
     }
 
     /// An instance's own page.
-    pub(super) fn idb_detail(&mut self, ui: &mut Ui, id: &PgId) {
+    pub(super) fn idb_detail(&mut self, ui: &mut Ui, id: &Id) {
         if self.super_back(ui, id, "IndentiaDB") {
             self.idb_sel = None;
             return;
@@ -507,8 +613,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    pub(super) fn test_id() -> Id {
+        Id {
+            object: PgId {
+                ctx: "c".into(),
+                ns: "shop".into(),
+                name: "graph".into(),
+            },
+            kind: "StatefulSet".into(),
+            uid: "graph".into(),
+        }
+    }
+
     fn pod(name: &str, owner: (&str, &str), containers: Value) -> Value {
-        json!({ "metadata": { "name": name, "namespace": "shop", "ownerReferences": [{ "kind": owner.0, "name": owner.1, "apiVersion": "apps/v1" }] }, "spec": { "containers": containers }, "status": { "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] } })
+        json!({ "metadata": { "name": name, "namespace": "shop", "ownerReferences": [{ "kind": owner.0, "name": owner.1, "apiVersion": "apps/v1", "controller": true, "uid": owner.1 }] }, "spec": { "containers": containers }, "status": { "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] } })
     }
 
     #[test]
@@ -528,9 +646,9 @@ mod tests {
             pod("load-x", ("Job", "load"), json!([{ "name": "l", "image": "r.example/indentiagraph:1" }])),
         ];
         let off = json!({ "metadata": { "name": "off", "namespace": "shop" }, "spec": { "replicas": 0, "template": { "spec": { "containers": [{ "name": "db", "image": "indentiadb-trial:1" }] } } } });
-        let graph = json!({ "metadata": { "name": "graph", "namespace": "shop" }, "spec": { "replicas": 3, "template": pods[0].clone() } });
-        let f = find("c", &pods, &[&off, &graph]);
-        assert_eq!(f.iter().map(|f| f.id.name.as_str()).collect::<Vec<_>>(), ["free", "graph", "off", "own"]);
+        let graph = json!({ "metadata": { "name": "graph", "uid": "graph", "namespace": "shop" }, "spec": { "replicas": 3, "template": pods[0].clone() } });
+        let f = find("c", &pods, &[("Deployment", &off), ("StatefulSet", &graph)]);
+        assert_eq!(f.iter().map(|f| f.id.name.as_str()).collect::<Vec<_>>(), ["free-5d9", "graph", "off", "own"]);
         assert_eq!((f[1].pods.len(), f[1].want, f[1].http, f[1].search), (2, Some(3), Some(7001), Some(9200)));
         assert_eq!((f[2].pods.len(), f[2].want), (0, Some(0)));
     }
@@ -548,8 +666,8 @@ mod tests {
     #[test]
     fn every_port_of_a_service_is_an_address() {
         let c = json!({ "image": "indentiagraph:1", "ports": [{ "name": "http", "containerPort": 7001 }, { "name": "es", "containerPort": 9200 }, { "name": "raft", "containerPort": 7002 }] });
-        let f = new_found(PgId { ctx: "c".into(), ns: "shop".into(), name: "graph".into() }, &Value::Null, &c, Some(1), None);
-        let svc = |ip: &str, ports: Value| json!({ "metadata": { "name": "graph", "namespace": "shop" }, "spec": { "clusterIP": ip, "ports": ports } });
+        let f = new_found(test_id(), &Value::Null, &c, Some(1), None);
+        let svc = |ip: &str, ports: Value| json!({ "metadata": { "name": "graph", "uid": "graph", "namespace": "shop" }, "spec": { "clusterIP": ip, "ports": ports } });
         let (graph, search) = ("Graph API (SPARQL)".to_string(), "Elasticsearch-compatible API".to_string());
         assert_eq!(doors(&svc("10.0.0.1", json!([{ "name": "es", "port": 9200, "targetPort": "es" }, { "name": "http", "port": 80, "targetPort": "http" }])), &f), [("graph.shop.svc:80".to_string(), graph.clone()), ("graph.shop.svc:9200".into(), search)]);
         assert_eq!(doors(&svc("None", json!([{ "name": "raft", "port": 7002 }, { "name": "http", "port": 80, "targetPort": 7001 }])), &f), [("graph.shop.svc:7001".to_string(), graph), ("graph.shop.svc:7002".into(), "raft".into())]);
@@ -558,7 +676,7 @@ mod tests {
     #[test]
     fn waits_for_the_pods() {
         let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
-        let w = json!({ "metadata": { "name": "graph", "namespace": "shop" }, "spec": { "replicas": 1, "template": { "spec": { "containers": [{ "name": "db", "image": "indentiagraph:1" }] } } } });
+        let w = json!({ "metadata": { "name": "graph", "uid": "graph", "namespace": "shop" }, "spec": { "replicas": 1, "template": { "spec": { "containers": [{ "name": "db", "image": "indentiagraph:1" }] } } } });
         a.lists.insert(KubedogApp::list_key("c", Kind::StatefulSets), ListState { fetched: Some(Instant::now()), items: vec![w], ..Default::default() });
         a.lists.insert(KubedogApp::list_key("c", Kind::Pods), ListState::default());
         assert!(a.idbs("c").is_empty(), "the pods aren't read yet");
@@ -585,5 +703,99 @@ mod tests {
         ]);
         assert_eq!((d["licence"]["type"].as_str(), d["queries"].as_f64(), d["leaders"].as_f64(), d["red"].as_f64()), (Some("trial"), Some(40.0), Some(1.0), Some(2.0)));
         assert_eq!((&d["open"], &d["closed"], &d["pods"][1]["ready"], &d["pods"][1]["reasons"][0]), (&json!(true), &json!(true), &json!(false), &json!("index_loading")));
+    }
+
+    fn db(name: &str, kind: &str, owner: &str) -> Value {
+        let mut p = pod(
+            name,
+            (kind, owner),
+            json!([{"name":"db","image":"indentiagraph:1"}]),
+        );
+        p["metadata"]["uid"] = json!(name);
+        p
+    }
+
+    fn sample(items: Vec<Value>) -> KubedogApp {
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.active = vec!["c".into()];
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::Pods),
+            ListState {
+                items,
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        a
+    }
+
+    #[test]
+    fn permission_follows_the_controller() {
+        let p = db("db-0", "StatefulSet", "db");
+        let key = |p: &Value| KubedogApp::idb_key(&find("c", std::slice::from_ref(p), &[])[0].id);
+        let mut replacement = p.clone();
+        replacement["metadata"]["ownerReferences"][0]["uid"] = json!("new");
+        assert_ne!(key(&p), key(&replacement));
+        let mut rs = db("db-55d-x", "ReplicaSet", "db-55d");
+        rs["metadata"]["ownerReferences"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"kind":"StatefulSet","name":"db"}));
+        let mut a = sample(vec![
+            p.clone(),
+            rs,
+            db("east", "ReplicaSet", "blue-east"),
+            db("west", "ReplicaSet", "blue-west"),
+        ]);
+        let parent = json!({"metadata":{"namespace":"shop","name":"db-55d","uid":"db-55d","ownerReferences":[{"kind":"Deployment","name":"db","uid":"deployment","controller":true,"apiVersion":"apps/v1"}]}});
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::ReplicaSets),
+            ListState {
+                items: vec![parent],
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        let groups = a.idbs("c");
+        assert_eq!(groups.len(), 4);
+        assert!(groups.iter().all(|f| askable(f).len() == 1));
+        assert_eq!(groups.iter().filter(|f| f.id.name == "db").count(), 2);
+        let allowed = groups
+            .iter()
+            .filter(|f| KubedogApp::idb_key(&f.id) == key(&p))
+            .collect::<Vec<_>>();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].pods[0].p.name, "db-0");
+        a.screenshot = None;
+        a.prefs.logins = vec![key(&p)];
+        a.on_served(
+            &key(&p),
+            &Ok(json!({"licence":{"type":"trial"}}).to_string()),
+        );
+        for f in groups {
+            let mine = f.pods[0].p.name == "db-0";
+            let m = a.idb_model(f);
+            assert_eq!(m.allowed, mine);
+            assert_eq!(m.licence.is_some(), mine);
+        }
+    }
+
+    #[test]
+    fn stale_replica_set_cannot_authorize_a_replacement() {
+        let p = db("db-55d-x", "ReplicaSet", "db-55d");
+        let rs = json!({"metadata":{"namespace":"shop","name":"db-55d","uid":"old","ownerReferences":[{"kind":"Deployment","name":"db","uid":"deployment","controller":true,"apiVersion":"apps/v1"}]}});
+        let f = find("c", &[p], &[("ReplicaSet", &rs)]);
+        assert_eq!(f[0].id.kind, "ReplicaSet");
+        assert_eq!(f[0].id.name, "db-55d");
+    }
+
+    #[test]
+    fn no_controller_is_not_a_shared_owner() {
+        let pods = ["a", "b"].map(|name| {
+            let mut p = db(name, "StatefulSet", "db");
+            p["metadata"]["ownerReferences"][0]["controller"] = json!(false);
+            p
+        });
+        assert_eq!(find("c", &pods, &[]).len(), 2);
     }
 }
