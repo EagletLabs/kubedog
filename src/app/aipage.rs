@@ -357,7 +357,6 @@ impl KubedogApp {
                 if let Some(id) = &self.idb_sel {
                     f.ctxs = vec![id.ctx.clone()];
                 }
-                self.pods_near(&mut f, self.idb_sel.as_ref().map(|i| i.object.clone()));
             }
             // Which Dex there is and what Kubedog's own checks say; its issuer and the kinds of its connectors are values.
             View::Dex => {

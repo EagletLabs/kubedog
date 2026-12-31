@@ -1037,7 +1037,8 @@ The short version is in the [README](../README.md). This is the whole list.
     failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
     are a warning: current versions only do that when no login is set up.
   - **What's never done:** no query is run, nothing stored in it is read, and no key or login is used. For AI: which
-    instances there are, their edition and state, and the headings of Kubedog's own checks; not who a licence is for.
+    instances there are, their edition and state, and the headings of Kubedog's own checks. An instance page adds
+    readiness for its own pods. Event messages and the licence holder stay out.
 - **Dex** (the OpenID Connect login server, dexidp/dex):
   - **Front page:** a summary and a card for every Dex: a state (Working, To look at, Partly down, Starting,
     Down, Broken) as the colour of its edge, the issuer's address, pods ready, the version (the tag of its

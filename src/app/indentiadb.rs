@@ -45,7 +45,7 @@ struct Pod {
 /// Keep the display name separate from the identity that grants access.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Id {
-    pub object: PgId,
+    object: PgId,
     kind: String,
     uid: String,
 }
@@ -470,6 +470,16 @@ impl KubedogApp {
                 continue;
             }
             let m = self.idb_model(f);
+            if self.idb_sel.is_some() {
+                // Use membership from discovery. Event messages and container state strings can contain free text.
+                for pod in m.f.pods.iter().take(20) {
+                    out.push(format!(
+                        "pod {}: {}",
+                        pod.p.name,
+                        if pod.p.ready { "ready" } else { "not ready" }
+                    ));
+                }
+            }
             let edition = m.edition.map(|e| format!(" ({})", e.word())).unwrap_or_default();
             out.push(format!("IndentiaDB {}{edition} in {}: {}, {} of {} pods ready{}", m.f.id.name, m.f.id.ns, m.verdict.state.word(), m.f.up(), m.f.all(), m.f.mode.words(m.f.all()).map(|w| format!(", {w}")).unwrap_or_default()));
             out.extend(m.found.iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).map(|c| format!("IndentiaDB {}: {}", m.f.id.name, c.title)));
@@ -797,5 +807,34 @@ mod tests {
             p
         });
         assert_eq!(find("c", &pods, &[]).len(), 2);
+    }
+
+    #[test]
+    fn detail_facts_only_include_members_without_event_text() {
+        let mut a = sample(vec![
+            db("member", "StatefulSet", "db"),
+            db("orders-db-0", "StatefulSet", "orders-db"),
+        ]);
+        let events = ["orders-db-0", "db", "member"].map(|name| json!({"metadata":{"namespace":"shop"},"type":"Warning","involvedObject":{"name":name},"message":"private text"}));
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::Events),
+            ListState {
+                items: events.to_vec(),
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        a.view = View::Op(powers::op_index("indentiadb").unwrap());
+        a.idb_sel = Some(a.idbs("c")[0].id.clone());
+        let facts = a.page_facts();
+        assert!(facts
+            .list
+            .iter()
+            .all(|f| !f.text.contains("orders-db") && !f.text.contains("private text")));
+        assert!(facts.list.iter().any(|f| f.text.contains("pod member:")));
+        let which = (0..facts.list.len()).collect::<Vec<_>>();
+        let (sheet, _, _) = aifacts::sheet(&facts, &which, false, false, None, 4096);
+        assert!(sheet.contains("pod member:"));
+        assert!(!sheet.contains("orders-db") && !sheet.contains("private text"));
     }
 }
