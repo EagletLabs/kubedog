@@ -240,6 +240,7 @@ enum View {
 
 #[derive(Default)]
 struct ListState {
+    request: Option<Instant>,
     /// Bumped on every update, so cached views know when to rebuild.
     gen: u64,
     loading: bool,
@@ -1232,6 +1233,8 @@ impl KubedogApp {
             return;
         }
         st.loading = true;
+        let request = Some(Instant::now());
+        st.request = request;
         // Read for the first time: rows are shown while they come, and before that what was kept of last time.
         let first = st.fetched.is_none();
         let ctx = ctx.to_string();
@@ -1288,13 +1291,13 @@ impl KubedogApp {
                 // How long it took is said in Doctor for these too. Nothing is followed from here.
                 let ms = (began.elapsed().as_millis() as u64).max(1);
                 let how = bytes.filter(|_| result.is_ok()).map(|bytes| kube::ListHow { rv: None, first_ms: ms, all_ms: ms, bytes });
-                return Msg::List { key, result, rows, how };
+                return Msg::List { key, request, result, rows, how };
             }
             // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
             if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
                 let result = if kind == Kind::CustomResourceDefinitions { Ok(crds::discovered(k, &ctx)) } else { Err(scope::refusal(kind.resource())) };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, result, rows, how: None };
+                return Msg::List { key, request, result, rows, how: None };
             }
             // Secrets are asked without their values (see secrets.rs).
             let [o, how] = secrets::output(kind);
@@ -1389,7 +1392,7 @@ impl KubedogApp {
             let rows = result.as_ref().ok().map(|items| {
                 Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>
             });
-            Msg::List { key, result, rows, how }
+            Msg::List { key, request, result, rows, how }
         });
     }
 
@@ -1402,6 +1405,14 @@ impl KubedogApp {
                 self.namespaces.insert(ctx.to_string(), names);
                 self.kept_known_save(ctx);
             }
+        }
+        if kind == Kind::Pods
+            && self.connected
+            && powers::power_of(self.view) == Some("indentiadb")
+            && !self.power_off("indentiadb")
+            && self.screenshot.is_none()
+        {
+            self.refresh_idb(false);
         }
         self.watch_list(ctx, kind);
         if kind == Kind::Deployments || kind == Kind::Nodes {
@@ -1805,7 +1816,12 @@ impl KubedogApp {
                 }
                 // A cluster put aside in the sidebar: what was still on its way is dropped.
                 Msg::List { ref key, .. } | Msg::ListEarly { ref key, .. } if self.key_is_aside(key) => {}
-                Msg::List { key, result, rows, how } => {
+                Msg::List { key, request, result, rows, how } => {
+                    // A previous connection may still have a list in flight.
+                    if request.is_some() && self.lists.get(&key).and_then(|l| l.request) != request
+                    {
+                        continue;
+                    }
                     let kind = kind_from_key(&key);
                     let ctx = key.split('|').nth(1).unwrap_or("").to_string();
                     let st = self.lists.entry(key.clone()).or_default();
@@ -4628,6 +4644,9 @@ impl KubedogApp {
         let open = chosen.clone();
         let (ticked, put_aside) = aside::split_chosen(chosen, aside);
         self.active = ticked;
+        for ctx in self.active.clone() {
+            self.reset_idb(&ctx);
+        }
         self.aside = put_aside;
         self.split_keep_clusters();
         self.connected = true;
@@ -4681,6 +4700,9 @@ impl KubedogApp {
     }
 
     fn disconnect(&mut self) {
+        for ctx in self.active.clone() {
+            self.reset_idb(&ctx);
+        }
         self.rancher.clear();
         self.leave_layout();
         self.close_detail();

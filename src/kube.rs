@@ -609,6 +609,7 @@ pub enum Msg {
     Contexts(Result<(Vec<ContextInfo>, Option<String>), String>),
     List {
         key: String,
+        request: Option<std::time::Instant>,
         result: Result<Vec<Value>, String>,
         /// The table rows, built on the worker thread so the window never waits for them.
         rows: Option<Box<dyn std::any::Any + Send>>,

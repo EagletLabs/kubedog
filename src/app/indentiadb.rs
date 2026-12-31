@@ -35,6 +35,8 @@ const PROGRAMS: [&str; 2] = ["indentiagraph", "indentiadb"];
 #[derive(Clone, Debug, PartialEq)]
 struct Pod {
     p: redis::Pod,
+    uid: String,
+    owner: Option<Value>,
     api: Api,
     /// What the scheduler says when no node takes it.
     note: String,
@@ -231,7 +233,15 @@ fn pod_of(p: &Value, c: &Value) -> Pod {
     let note = p["status"]["conditions"].as_array().into_iter().flatten().find(|c| c["type"] == "PodScheduled" && c["status"] == "False").and_then(|c| c["message"].as_str()).unwrap_or("").to_string();
     let status = p["status"]["containerStatuses"].as_array().into_iter().flatten().find(|s| s["name"] == c["name"]);
     let stopped = status.and_then(|s| s["lastState"]["terminated"]["finishedAt"].as_str()).and_then(kube::parse_time);
-    Pod { api: Api::new(c), p: redis::pod_of(p, c, redis::Role::Server), note, stopped, end: status.and_then(end::of) }
+    Pod {
+        uid: p["metadata"]["uid"].as_str().unwrap_or_default().into(),
+        owner: controller(&p["metadata"]).cloned(),
+        api: Api::new(c),
+        p: redis::pod_of(p, c, redis::Role::Server),
+        note,
+        stopped,
+        end: status.and_then(end::of),
+    }
 }
 
 fn new_found(
@@ -431,9 +441,70 @@ fn askable(f: &Found) -> Vec<&Pod> {
     f.pods
         .iter()
         .filter(|p| {
-            !f.id.uid.is_empty() && p.api.http.is_some() && (p.p.ready || p.p.state == "Not ready")
+            !f.id.uid.is_empty()
+                && !p.uid.is_empty()
+                && p.api.http.is_some()
+                && (p.p.ready || p.p.state == "Not ready")
         })
         .collect()
+}
+
+// Port-forward takes a name only. Check both sides of tunnel setup, before sending any HTTP.
+fn check_target(
+    id: &Id,
+    pod: &Pod,
+    mut read: impl FnMut(&str, &str) -> Result<Value, String>,
+) -> Result<(), String> {
+    let changed = "The pod or its controller changed. Refresh the list.";
+    let current = read("pods", &pod.p.name)?;
+    let meta = &current["metadata"];
+    if pod.uid.is_empty()
+        || meta["uid"] != pod.uid
+        || !meta["deletionTimestamp"].is_null()
+        || controller(meta) != pod.owner.as_ref()
+        || server(&current).map(Api::new).as_ref() != Some(&pod.api)
+    {
+        return Err(changed.into());
+    }
+    if id.kind == "Pod" {
+        return (id.uid == pod.uid)
+            .then_some(())
+            .ok_or_else(|| changed.into());
+    }
+    let mut owner = controller(meta).ok_or(changed)?.clone();
+    if owner["kind"] == "ReplicaSet" {
+        let rs = read("replicasets.apps", owner["name"].as_str().ok_or(changed)?)?;
+        let m = &rs["metadata"];
+        if m["uid"] != owner["uid"] || !m["deletionTimestamp"].is_null() {
+            return Err(changed.into());
+        }
+        if let Some(parent) = controller(m) {
+            if parent["kind"] != "Deployment"
+                || !parent["apiVersion"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("apps/"))
+            {
+                return Err(changed.into());
+            }
+            owner = parent.clone();
+        }
+    }
+    if owner["kind"] != id.kind || owner["name"] != id.name || owner["uid"] != id.uid {
+        return Err(changed.into());
+    }
+    let kind = match id.kind.as_str() {
+        "ReplicaSet" => return Ok(()),
+        "StatefulSet" => "statefulsets.apps",
+        "Deployment" => "deployments.apps",
+        "DaemonSet" => "daemonsets.apps",
+        _ => return Err(changed.into()),
+    };
+    let root = read(kind, &id.name)?;
+    let m = &root["metadata"];
+    if m["uid"] != id.uid || !m["deletionTimestamp"].is_null() {
+        return Err(changed.into());
+    }
+    Ok(())
 }
 
 /// Asks each pod (six at most), without a login, for what it tells anyone.
@@ -446,8 +517,30 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
             .iter()
             .map(|p| {
                 sc.spawn(move || {
-                    let port = p.api.http.unwrap_or(HTTP);
+                    let verify = || {
+                        check_target(id, p, |kind, name| {
+                            let args = [
+                                "--context",
+                                &id.ctx,
+                                "-n",
+                                &id.ns,
+                                "get",
+                                kind,
+                                name,
+                                "-o",
+                                "json",
+                                "--request-timeout=10s",
+                            ]
+                            .map(String::from);
+                            let text = k.run(&args)?;
+                            serde_json::from_str(&text)
+                                .map_err(|_| "Could not verify pod ownership.".into())
+                        })
+                    };
+                    verify()?;
+                    let port = p.api.http.ok_or("No graph API")?;
                     let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{}", p.p.name), port)?;
+                    verify()?;
                     let base = format!("{}://{}:{port}", if p.api.https { "https" } else { "http" }, p.p.name);
                     login::get(&login::Auth::None, &base, &t, &["/_license", "/ready", "/metrics"].map(String::from), None)
                 })
@@ -523,6 +616,21 @@ impl Model {
 }
 
 impl KubedogApp {
+    pub(super) fn reset_idb(&mut self, ctx: &str) {
+        self.idb_cache.get_mut().remove(ctx);
+        // A reconnected context must obtain a new snapshot, including fresh controller references.
+        for kind in [
+            Kind::Pods,
+            Kind::StatefulSets,
+            Kind::Deployments,
+            Kind::ReplicaSets,
+        ] {
+            let key = Self::list_key(ctx, kind);
+            self.live.remove(&key);
+            self.lists.remove(&key);
+        }
+    }
+
     fn idb_stamp(&self, ctx: &str, kind: Kind) -> Stamp {
         self.lists
             .get(&Self::list_key(ctx, kind))
@@ -566,17 +674,21 @@ impl KubedogApp {
 
     fn discover_idbs(&self, ctx: &str) -> Vec<Found> {
         // Workloads often come in before the pods: without the pods, each would seem to have none.
-        let Some(pods) = self.lists.get(&Self::list_key(ctx, Kind::Pods)).filter(|l| l.fetched.is_some()) else { return vec![] };
+        let Some(pods) = self
+            .lists
+            .get(&Self::list_key(ctx, Kind::Pods))
+            .filter(|l| l.fetched.is_some() && l.error.is_none())
+        else {
+            return vec![];
+        };
         let mut owners = vec![];
-        if pods.error.is_none() {
-            for (kind, name) in [
-                (Kind::StatefulSets, "StatefulSet"),
-                (Kind::Deployments, "Deployment"),
-                (Kind::ReplicaSets, "ReplicaSet"),
-            ] {
-                if let Some(l) = self.readable_list(ctx, kind) {
-                    owners.extend(l.items.iter().map(|w| (name, w)));
-                }
+        for (kind, name) in [
+            (Kind::StatefulSets, "StatefulSet"),
+            (Kind::Deployments, "Deployment"),
+            (Kind::ReplicaSets, "ReplicaSet"),
+        ] {
+            if let Some(l) = self.readable_list(ctx, kind).filter(|l| l.error.is_none()) {
+                owners.extend(l.items.iter().map(|w| (name, w)));
             }
         }
         find(ctx, &pods.items, &owners)
@@ -771,7 +883,22 @@ impl KubedogApp {
         }
     }
 
+    fn idb_current(&self, ctx: &str) -> bool {
+        let key = Self::list_key(ctx, Kind::Pods);
+        self.active.iter().any(|c| c == ctx)
+            && self.lists.get(&key).is_some_and(|l| {
+                !l.loading
+                    && l.error.is_none()
+                    && l.fetched.is_some_and(|t| {
+                        self.live.contains_key(&key) || t.elapsed() < self.refresh_of(ctx, &key)
+                    })
+            })
+    }
+
     pub(super) fn refresh_idb(&mut self, force: bool) {
+        if !self.connected || self.demo || self.power_off("indentiadb") {
+            return;
+        }
         let open = self.idb_sel.clone().and_then(|id| self.idb_found(&id));
         // A picture asks nothing: made-up answers from the file in KUBEDOG_SHOT_IDB (`{"<name>": answer}`), once.
         if self.screenshot.is_some() {
@@ -786,13 +913,23 @@ impl KubedogApp {
         }
         if self.idb_sel.is_some() {
             let Some(f) = open else { return };
-            if !askable(&f).is_empty() {
+            if self.idb_current(&f.id.ctx) && !askable(&f).is_empty() {
                 self.serve(&Self::idb_key(&f.id), force, move |k| fetch(k, &f));
             }
             return;
         }
         // The front page: every instance the person allowed, a few at a time and not too often.
-        for f in self.idb_shown().into_iter().filter(|f| !askable(f).is_empty() && self.login_allowed(&Self::idb_key(&f.id))).take(FRONT_MAX).collect::<Vec<_>>() {
+        for f in self
+            .idb_shown()
+            .into_iter()
+            .filter(|f| {
+                self.idb_current(&f.id.ctx)
+                    && !askable(f).is_empty()
+                    && self.login_allowed(&Self::idb_key(&f.id))
+            })
+            .take(FRONT_MAX)
+            .collect::<Vec<_>>()
+        {
             let key = Self::idb_key(&f.id);
             let busy = self.served.iter().filter(|(k, s)| k.starts_with("idb|") && s.loading).count();
             let recent = self.served.get(&key).map(|s| s.loading || s.fetched.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false)).unwrap_or(false);
@@ -1258,5 +1395,63 @@ mod tests {
         assert!(a.build_idb_model(f.clone()).can_stop());
         a.prefs.logins.clear();
         assert!(!a.build_idb_model(f).can_stop());
+    }
+
+    #[test]
+    fn refused_refresh_stops_list_and_detail_access() {
+        let mut a = sample(vec![db("db-0", "StatefulSet", "db")]);
+        let id = a.idbs("c")[0].id.clone();
+        a.prefs.logins.push(KubedogApp::idb_key(&id));
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        list.error = Some("Forbidden".into());
+        list.gen += 1;
+        assert!(a.idb_shown().is_empty());
+        assert!(a.idb_found(&id).is_none());
+    }
+
+    #[test]
+    fn verify_the_whole_chain_before_forwarding() {
+        let p = db("db-55d-x", "ReplicaSet", "db-55d");
+        let rs = json!({"metadata":{"namespace":"shop","name":"db-55d","uid":"db-55d","ownerReferences":[{"kind":"Deployment","name":"db","uid":"dep","controller":true,"apiVersion":"apps/v1"}]}});
+        let groups = find("c", std::slice::from_ref(&p), &[("ReplicaSet", &rs)]);
+        let f = &groups[0];
+        let check = |pod: &Value, parent: &Value, uid: &str| {
+            check_target(&f.id, &f.pods[0], |kind, _| {
+                Ok(match kind {
+                    "pods" => pod.clone(),
+                    "replicasets.apps" => parent.clone(),
+                    "deployments.apps" => json!({"metadata":{"uid":uid}}),
+                    _ => panic!(),
+                })
+            })
+        };
+        assert!(check(&p, &rs, "dep").is_ok());
+        assert!(check(&p, &rs, "new").is_err());
+        let mut other = rs.clone();
+        other["metadata"]["ownerReferences"][0]["uid"] = json!("new");
+        assert!(check(&p, &other, "dep").is_err());
+        let mut other = p.clone();
+        other["metadata"]["uid"] = json!("new");
+        assert!(check(&other, &rs, "dep").is_err());
+        assert!(check_target(&f.id, &f.pods[0], |_, _| Err("Forbidden".into())).is_err());
+        let mut a = sample(vec![p]);
+        assert!(a.idb_current("c"));
+        let key = KubedogApp::list_key("c", Kind::Pods);
+        let request = Some(Instant::now());
+        a.lists.get_mut(&key).unwrap().request = request;
+        a.reset_idb("c");
+        a.tx.send(Msg::List {
+            key,
+            request,
+            result: Ok(vec![db("db-0", "StatefulSet", "db")]),
+            rows: None,
+            how: None,
+        })
+        .unwrap();
+        a.handle_messages();
+        assert!(!a.idb_current("c") && a.idbs("c").is_empty());
     }
 }

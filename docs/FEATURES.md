@@ -1012,7 +1012,8 @@ The short version is in the [README](../README.md). This is the whole list.
     and a Job's pods don't count. A StatefulSet, standalone ReplicaSet or Deployment
     with 0 replicas is shown as Switched off. Kubedog follows the controlling ReplicaSet to its Deployment when
     it can read that parent. Otherwise the ReplicaSet stays separate. Permission belongs to one workload and
-    a replacement with the same name needs its own permission.
+    a replacement with the same name needs its own permission. Before asking a pod, Kubedog checks its UID,
+    API port and controlling workload through Kubernetes. If those reads fail, it skips the pod.
   - **Edition:** what the server says of itself, once you let Kubedog look inside; until then the name of its image
     (`indentiadb` is the Community Edition, `indentiagraph` is Enterprise), and the page says which of the two it is.
   - **Mode:** single node, HA with its number of nodes, or a cluster too small for HA. The server decides that by
