@@ -676,14 +676,7 @@ impl KubedogApp {
         });
         if let Some((id, c)) = change {
             let ids: Vec<String> = if id.is_empty() { list.iter().map(|(_, row)| row.0).filter(|id| *id != "monitoring").map(str::to_string).collect() } else { vec![id] };
-            for id in ids {
-                if id == "rancher" && c == Choice::Off { self.rancher.clear(); }
-                match c {
-                    Choice::Auto => self.switches_mut().remove(&id),
-                    Choice::On => self.switches_mut().insert(id, "on".into()),
-                    Choice::Off => self.switches_mut().insert(id, "off".into()),
-                };
-            }
+            self.set_powers(ids, c);
             self.save();
             again = c != Choice::Off;
         }
@@ -694,6 +687,21 @@ impl KubedogApp {
 }
 
 impl KubedogApp {
+    /// Switch these superpowers. The caller saves.
+    pub(super) fn set_powers(&mut self, ids: Vec<String>, c: Choice) {
+        for id in ids {
+            if id == "rancher" && c == Choice::Off {
+                self.rancher.clear();
+            }
+            match c {
+                Choice::Auto => self.switches_mut().remove(&id),
+                Choice::On => self.switches_mut().insert(id, "on".into()),
+                Choice::Off => self.switches_mut().insert(id, "off".into()),
+            };
+        }
+        self.idb_drop_ended();
+    }
+
     /// The row of a merged superpower in Settings > Superpowers: its name, with nothing to switch (each tab's
     /// switch is its own row under it).
     fn settings_merged(&self, ui: &mut Ui, name: &str, ids: &[&str], line: bool) {

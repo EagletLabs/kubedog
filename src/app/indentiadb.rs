@@ -509,11 +509,39 @@ fn check_target(
     Ok(())
 }
 
+/// One request after the other, each only while `alive` says yes. One that gives nothing counts as status 0; it's an
+/// error when none gives anything.
+fn ask_each(
+    paths: &[&str],
+    alive: &dyn Fn() -> bool,
+    mut get: impl FnMut(&str) -> Result<Answers, String>,
+) -> Result<Answers, String> {
+    let mut out: Answers = vec![];
+    let mut why = None;
+    for p in paths {
+        if !alive() {
+            return Err(login::ENDED.into());
+        }
+        let got = get(p).and_then(|a| a.into_iter().next().ok_or_else(|| "no answer".into()));
+        out.push(got.unwrap_or_else(|e| {
+            why.get_or_insert(e);
+            (0, String::new())
+        }));
+    }
+    match why {
+        _ if !alive() => Err(login::ENDED.into()),
+        Some(e) if out.iter().all(|a| a.0 == 0) => Err(e),
+        _ => Ok(out),
+    }
+}
+
 /// Asks each pod (six at most), without a login, for what it tells anyone.
 fn fetch(k: &Kubectl, f: &Found, ticket: &Weak<()>) -> Result<String, String> {
     let id = &f.id;
     let can = askable(f);
     let asked: Vec<&&Pod> = can.iter().take(6).collect();
+    // The app drops the ticket when access ends or what's asked isn't the same any more.
+    let alive = &|| ticket.strong_count() > 0;
     let answers: Vec<Result<Answers, String>> = std::thread::scope(|sc| {
         let hs: Vec<_> = asked
             .iter()
@@ -521,6 +549,9 @@ fn fetch(k: &Kubectl, f: &Found, ticket: &Weak<()>) -> Result<String, String> {
                 sc.spawn(move || {
                     let verify = || {
                         check_target(id, p, |kind, name| {
+                            if !alive() {
+                                return Err(login::ENDED.into());
+                            }
                             let args = [
                                 "--context",
                                 &id.ctx,
@@ -540,17 +571,23 @@ fn fetch(k: &Kubectl, f: &Found, ticket: &Weak<()>) -> Result<String, String> {
                         })
                     };
                     verify()?;
-                    if ticket.upgrade().is_none() {
-                        return Err("Access ended.".into());
+                    if !alive() {
+                        return Err(login::ENDED.into());
                     }
                     let port = p.api.http.ok_or("No graph API")?;
-                    let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{}", p.p.name), port)?;
+                    let t = login::tunnel_while(k, &id.ctx, &id.ns, &format!("pod/{}", p.p.name), port, alive)?;
                     verify()?;
-                    if ticket.upgrade().is_none() {
-                        return Err("Access ended.".into());
-                    }
                     let base = format!("{}://{}:{port}", if p.api.https { "https" } else { "http" }, p.p.name);
-                    login::get(&login::Auth::None, &base, &t, &["/_license", "/ready", "/metrics"].map(String::from), None)
+                    ask_each(&["/_license", "/ready", "/metrics"], alive, |path| {
+                        login::get_while(
+                            &login::Auth::None,
+                            &base,
+                            &t,
+                            &[path.to_string()],
+                            None,
+                            alive,
+                        )
+                    })
                 })
             })
             .collect();
@@ -983,8 +1020,25 @@ impl KubedogApp {
         }
     }
 
+    fn idb_may(&self, key: &str) -> bool {
+        self.login_allowed(key) && !self.power_off("indentiadb")
+    }
+
+    /// Drops what was read, and cancels what is being asked, where that isn't allowed any more.
+    pub(super) fn idb_drop_ended(&mut self) {
+        let mut caches = std::mem::take(self.idb_cache.get_mut());
+        for cache in caches.values_mut() {
+            let had = cache.readings.len();
+            cache.readings.retain(|key, _| self.idb_may(key));
+            if cache.readings.len() != had {
+                cache.models.clear();
+            }
+        }
+        *self.idb_cache.get_mut() = caches;
+    }
+
     fn idb_begin(&mut self, ctx: &str, key: &str, force: bool, interval: u64) -> Option<Weak<()>> {
-        if !self.login_allowed(key) {
+        if !self.idb_may(key) {
             return None;
         }
         let cache = self.idb_cache.get_mut().get_mut(ctx)?;
@@ -1010,7 +1064,8 @@ impl KubedogApp {
         result: &Result<String, String>,
     ) {
         self.idb_revalidate(ctx);
-        if !self.login_allowed(key) || !self.active.iter().any(|c| c == ctx) {
+        self.idb_drop_ended();
+        if !self.active.iter().any(|c| c == ctx) {
             return;
         }
         let Some(r) = self
@@ -1724,5 +1779,288 @@ mod tests {
         let denied = a.idb_found(&dep.id).unwrap();
         assert_eq!(a.idb_model(denied).verdict.state, judge::State::Unknown);
         assert!(!m.found.iter().any(|f| f.title == "It has no pods"));
+    }
+
+    fn answer_data(a: &KubedogApp) -> Option<Value> {
+        a.idb_model(a.idbs("c")[0].clone()).data.clone()
+    }
+
+    fn allowed(items: Vec<Value>) -> (KubedogApp, String) {
+        let mut a = sample(items);
+        a.screenshot = None;
+        let key = KubedogApp::idb_key(&a.idbs("c")[0].id);
+        a.prefs.logins.push(key.clone());
+        (a, key)
+    }
+
+    #[test]
+    fn switching_off_drops_readings_and_cancels_requests() {
+        let every: Vec<String> = powers::OPS.iter().map(|o| o.id.to_string()).collect();
+        for ids in [vec!["indentiadb".to_string()], every] {
+            let (mut a, key) = allowed(vec![db("db-0", "StatefulSet", "db")]);
+            let first = a.idb_begin("c", &key, true, 0).unwrap();
+            a.idb_answer("c", &key, &first, &Ok(json!({"open":true}).to_string()));
+            assert!(answer_data(&a).is_some());
+            let late = a.idb_begin("c", &key, true, 0).unwrap();
+            a.set_powers(ids.clone(), powers::Choice::Off);
+            assert!(late.upgrade().is_none(), "Off ends the ticket");
+            assert!(a.idb_begin("c", &key, true, 0).is_none());
+            // Back on before the old answer arrives: it is still not taken, and a new request can start.
+            a.set_powers(ids, powers::Choice::Auto);
+            assert!(answer_data(&a).is_none());
+            let new = a.idb_begin("c", &key, true, 0).unwrap();
+            a.idb_answer("c", &key, &late, &Ok("{}".into()));
+            assert!(answer_data(&a).is_none());
+            a.idb_answer("c", &key, &new, &Ok("{}".into()));
+            assert!(answer_data(&a).is_some());
+        }
+    }
+
+    #[test]
+    fn an_answer_is_refused_while_the_switch_is_off() {
+        let (mut a, key) = allowed(vec![db("db-0", "StatefulSet", "db")]);
+        let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+        a.switches_mut().insert("indentiadb".into(), "off".into());
+        a.idb_answer("c", &key, &ticket, &Ok("{}".into()));
+        assert!(ticket.upgrade().is_none());
+        a.switches_mut().clear();
+        assert!(answer_data(&a).is_none());
+        assert!(
+            a.idb_begin("c", &key, true, 0).is_some(),
+            "not left waiting for an answer"
+        );
+    }
+
+    #[test]
+    fn a_menu_that_has_it_off_ends_requests_too() {
+        let (mut a, key) = allowed(vec![db("db-0", "StatefulSet", "db")]);
+        a.active.push("web".into());
+        a.select_layout();
+        a.set_powers(vec!["indentiadb".into()], powers::Choice::Off);
+        a.active.pop();
+        a.switch_layout();
+        assert!(!a.power_off("indentiadb"));
+        let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+        a.active.push("web".into());
+        a.switch_layout();
+        assert!(a.power_off("indentiadb") && ticket.upgrade().is_none());
+    }
+
+    #[cfg(unix)]
+    struct Stage {
+        dir: std::path::PathBuf,
+        /// What was asked of the made-up pod.
+        asked: Arc<std::sync::Mutex<Vec<String>>>,
+        answer: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[cfg(unix)]
+    impl Drop for Stage {
+        fn drop(&mut self) {
+            self.answer.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait(what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A stand-in kubectl whose port forward waits for the file `go`, and a server on this computer behind it that
+    /// holds its answers until `answer` is set.
+    #[cfg(unix)]
+    fn stage(a: &mut KubedogApp, name: &str) -> Stage {
+        use std::io::{BufRead, Write};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kubedog-idb-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join("pod.json"),
+            db("db-0", "StatefulSet", "db").to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("set.json"),
+            json!({"metadata":{"uid":"db"}}).to_string(),
+        )
+        .unwrap();
+        let d = dir.display();
+        let script = format!("#!/bin/sh\ncase \" $* \" in\n*' port-forward '*) echo $$ > '{d}/forward'; while [ ! -f '{d}/go' ]; do [ -d '{d}' ] || exit 1; sleep 0.05; done; echo 'Forwarding from 127.0.0.1:{port} -> 7001'; exec sleep 30;;\n*' get pods '*) cat '{d}/pod.json';;\n*' get statefulsets.apps '*) cat '{d}/set.json';;\n*) exit 1;;\nesac\n");
+        let bin = dir.join("kubectl");
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        a.kubectl = Kubectl {
+            bin: Some(bin),
+            kubeconfig: None,
+            helm: None,
+            cnpg: None,
+            wsl: None,
+        };
+        let asked = Arc::new(std::sync::Mutex::new(vec![]));
+        let answer = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, go) = (asked.clone(), answer.clone());
+        std::thread::spawn(move || {
+            for s in server.incoming() {
+                let Ok(s) = s else { return };
+                let (seen, go) = (seen.clone(), go.clone());
+                std::thread::spawn(move || {
+                    let mut r = std::io::BufReader::new(s);
+                    loop {
+                        let mut line = String::new();
+                        if r.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if let Some(path) =
+                            line.strip_prefix("GET ").and_then(|l| l.split(' ').next())
+                        {
+                            seen.lock().unwrap().push(path.to_string());
+                        }
+                        if line == "\r\n" {
+                            while !go.load(std::sync::atomic::Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            let _ = r.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"type\":\"trial\"}");
+                        }
+                    }
+                });
+            }
+        });
+        Stage { dir, asked, answer }
+    }
+
+    /// Whether the stand-in's port forward still runs.
+    #[cfg(unix)]
+    fn forwarding(s: &Stage) -> bool {
+        let pid = std::fs::read_to_string(s.dir.join("forward")).unwrap();
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[cfg(unix)]
+    fn reply(a: &mut KubedogApp) -> Result<String, String> {
+        match a.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Msg::Idb {
+                ctx,
+                key,
+                ticket,
+                result,
+            } => {
+                a.idb_answer(&ctx, &key, &ticket, &result);
+                result
+            }
+            _ => panic!("another message"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_the_three_addresses_when_nothing_changes() {
+        let (mut a, _) = allowed(vec![db("db-0", "StatefulSet", "db")]);
+        let s = stage(&mut a, "asks");
+        s.answer.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(s.dir.join("go"), "").unwrap();
+        a.ask_idb(a.idbs("c")[0].clone(), true, 0);
+        let got: Value = serde_json::from_str(&reply(&mut a).unwrap()).unwrap();
+        assert_eq!(
+            *s.asked.lock().unwrap(),
+            ["/_license", "/ready", "/metrics"]
+        );
+        assert_eq!(
+            (&got["licence"]["type"], &got["errors"]),
+            (&json!("trial"), &json!([]))
+        );
+        assert!(answer_data(&a).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ending_access_during_setup_asks_the_pod_nothing() {
+        for how in ["off", "stop"] {
+            let (mut a, key) = allowed(vec![db("db-0", "StatefulSet", "db")]);
+            let s = stage(&mut a, how);
+            a.ask_idb(a.idbs("c")[0].clone(), true, 0);
+            wait("the forward starts", || {
+                s.dir.join("forward").metadata().is_ok_and(|m| m.len() > 0)
+            });
+            if how == "off" {
+                a.set_powers(vec!["indentiadb".into()], powers::Choice::Off);
+            } else {
+                a.prefs.logins.clear();
+                a.idb_revoke(&key);
+            }
+            // The forward ends without waiting for its setup.
+            let _ = reply(&mut a);
+            assert!(!forwarding(&s));
+            assert!(s.asked.lock().unwrap().is_empty());
+            a.switches_mut().clear();
+            assert!(answer_data(&a).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ending_access_during_a_request_stops_it_and_the_ones_after() {
+        for how in ["off-get", "stop-get", "reconnect-get"] {
+            let (mut a, key) = allowed(vec![db("db-0", "StatefulSet", "db")]);
+            let s = stage(&mut a, how);
+            std::fs::write(s.dir.join("go"), "").unwrap();
+            a.ask_idb(a.idbs("c")[0].clone(), true, 0);
+            wait("the first request", || !s.asked.lock().unwrap().is_empty());
+            match how {
+                "off-get" => a.set_powers(vec!["indentiadb".into()], powers::Choice::Off),
+                "stop-get" => {
+                    a.prefs.logins.clear();
+                    a.idb_revoke(&key);
+                }
+                _ => a.reset_idb("c"),
+            }
+            // It comes back although the pod never answered.
+            let _ = reply(&mut a);
+            assert!(!forwarding(&s));
+            s.answer.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(*s.asked.lock().unwrap(), ["/_license"]);
+        }
+    }
+
+    #[test]
+    fn permission_is_asked_between_the_requests() {
+        let paths = ["/a", "/b", "/c"];
+        let mut seen = vec![];
+        let on = std::cell::Cell::new(true);
+        let got = ask_each(&paths, &|| on.get(), |p| {
+            seen.push(p.to_string());
+            on.set(false);
+            Ok(vec![(200, String::new())])
+        });
+        assert!(got.is_err());
+        assert_eq!(seen, ["/a"]);
+        // One that gives nothing doesn't take the others with it; nothing at all is an error.
+        let one = |ok: &'static str| {
+            ask_each(&paths, &|| true, move |p| {
+                if p == ok {
+                    Ok(vec![(200, "x".into())])
+                } else {
+                    Err(format!("no {p}"))
+                }
+            })
+        };
+        assert_eq!(
+            one("/b").unwrap(),
+            [(0, String::new()), (200, "x".into()), (0, String::new())]
+        );
+        assert_eq!(one("/x").unwrap_err(), "no /a");
     }
 }

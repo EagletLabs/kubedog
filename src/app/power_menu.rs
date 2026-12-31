@@ -144,6 +144,8 @@ impl KubedogApp {
         }
         self.leave_layout();
         self.select_layout();
+        // The other menu may have it switched off.
+        self.idb_drop_ended();
         self.close_detail();
         self.custom_sel = None;
         self.back.clear();
