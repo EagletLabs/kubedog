@@ -6,7 +6,7 @@
 use super::*;
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc::RecvTimeoutError, Arc, Mutex};
 
 static TUNNELS: Mutex<Vec<Arc<Mutex<Child>>>> = Mutex::new(Vec::new());
 
@@ -45,7 +45,18 @@ fn forwarded_port(line: &str) -> Option<u16> {
     line.strip_prefix("Forwarding from 127.0.0.1:")?.split(' ').next()?.parse().ok()
 }
 
+/// Why a read stopped when it was no longer allowed.
+pub(super) const ENDED: &str = "Access ended.";
+
+/// How often a running read looks whether it's still allowed.
+const LOOK: Duration = Duration::from_millis(50);
+
 pub(super) fn tunnel(k: &Kubectl, ctx: &str, ns: &str, target: &str, port: u16) -> Result<Tunnel, String> {
+    tunnel_while(k, ctx, ns, target, port, &|| true)
+}
+
+/// The same, given up (and its kubectl ended) as soon as `alive` says no.
+pub(super) fn tunnel_while(k: &Kubectl, ctx: &str, ns: &str, target: &str, port: u16, alive: &dyn Fn() -> bool) -> Result<Tunnel, String> {
     let args: Vec<String> = ["--context", ctx, "-n", ns, "port-forward", "--address", "127.0.0.1", target, &format!(":{port}")].iter().map(|s| s.to_string()).collect();
     let mut cmd = k.command(&args).ok_or("kubectl was not found on this computer")?;
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start kubectl: {e}"))?;
@@ -71,13 +82,29 @@ pub(super) fn tunnel(k: &Kubectl, ctx: &str, ns: &str, target: &str, port: u16) 
         }
         let _ = tx.send(Err(s.trim().to_string()));
     });
-    match rx.recv_timeout(Duration::from_secs(15)) {
+    match recv_while(&rx, Duration::from_secs(15), alive) {
+        _ if !alive() => Err(ENDED.into()),
         Ok(Ok(port)) => {
             t.port = port;
             Ok(t)
         }
         Ok(Err(e)) => Err(if e.is_empty() { "the port forward ended".into() } else { truncate(&e, 300) }),
         Err(_) => Err("the port forward didn't start in 15 seconds".into()),
+    }
+}
+
+/// Waits for a message, at most this long and only while `alive` says yes.
+fn recv_while<T>(
+    rx: &Receiver<T>,
+    most: Duration,
+    alive: &dyn Fn() -> bool,
+) -> Result<T, RecvTimeoutError> {
+    let began = Instant::now();
+    loop {
+        match rx.recv_timeout(LOOK) {
+            Err(RecvTimeoutError::Timeout) if alive() && began.elapsed() < most => {}
+            r => return r,
+        }
     }
 }
 
@@ -164,6 +191,18 @@ fn ca_file(pem: &str) -> Result<std::path::PathBuf, String> {
 
 /// GET several addresses through a tunnel.
 pub(super) fn get(auth: &Auth, base: &str, t: &Tunnel, paths: &[String], ca_pem: Option<&str>) -> Result<Vec<(u16, String)>, String> {
+    get_while(auth, base, t, paths, ca_pem, &|| true)
+}
+
+/// The same, with curl ended as soon as `alive` says no.
+pub(super) fn get_while(
+    auth: &Auth,
+    base: &str,
+    t: &Tunnel,
+    paths: &[String],
+    ca_pem: Option<&str>,
+    alive: &dyn Fn() -> bool,
+) -> Result<Vec<(u16, String)>, String> {
     let ca = match ca_pem {
         Some(pem) => Some(ca_file(pem)?),
         None => None,
@@ -181,10 +220,30 @@ pub(super) fn get(auth: &Auth, base: &str, t: &Tunnel, paths: &[String], ca_pem:
     if let Some(mut i) = child.stdin.take() {
         let _ = i.write_all(cfg.as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let v = answers(&String::from_utf8_lossy(&out.stdout));
+    let (tx, rx) = channel::<(Vec<u8>, Vec<u8>)>();
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::spawn(move || {
+        let read = |r: Option<Box<dyn std::io::Read + Send>>| {
+            let mut b = vec![];
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut b);
+            }
+            b
+        };
+        let err = std::thread::spawn(move || read(err.map(|e| Box::new(e) as _)));
+        let out = read(out.map(|o| Box::new(o) as _));
+        let _ = tx.send((out, err.join().unwrap_or_default()));
+    });
+    // curl keeps its own time limit.
+    let got = recv_while(&rx, Duration::MAX, alive);
+    if got.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let (out, err) = got.map_err(|_| ENDED)?;
+    let v = answers(&String::from_utf8_lossy(&out));
     if v.len() < paths.len() || v.iter().all(|a| a.0 == 0) {
-        let e = String::from_utf8_lossy(&out.stderr);
+        let e = String::from_utf8_lossy(&err);
         return Err(truncate(e.lines().next().unwrap_or("no answer"), 200));
     }
     Ok(v)
@@ -217,6 +276,9 @@ impl KubedogApp {
             self.prefs.logins.push(key.to_string());
         } else {
             self.served.remove(key);
+            if key.starts_with("idb|") {
+                self.idb_revoke(key);
+            }
         }
         self.save();
     }
@@ -241,7 +303,13 @@ impl KubedogApp {
     }
 
     pub(super) fn on_served(&mut self, key: &str, result: &Result<String, String>) -> bool {
-        if !key.starts_with("es|") && !key.starts_with("pulsar|") && !key.starts_with("silo|") && !key.starts_with("vllm|") && !key.starts_with("redis|") && !key.starts_with("dex|") {
+        if !key.starts_with("es|")
+            && !key.starts_with("pulsar|")
+            && !key.starts_with("silo|")
+            && !key.starts_with("vllm|")
+            && !key.starts_with("redis|")
+            && !key.starts_with("dex|")
+        {
             return false;
         }
         // Logged out while it was being read.
@@ -250,16 +318,21 @@ impl KubedogApp {
             return true;
         }
         let s = self.served.entry(key.to_string()).or_default();
+        Self::record_reading(s, key, result);
+        true
+    }
+
+    pub(super) fn record_reading(s: &mut Served, key: &str, result: &Result<String, String>) {
         s.loading = false;
         s.fetched = Some(Instant::now());
         match result.as_ref().map_err(|e| e.clone()).and_then(|t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string())) {
             Ok(v) => {
-                let (a, b) = if key.starts_with("es|") { elastic::reading(&v) } else if key.starts_with("silo|") { silo::reading(&v) } else if key.starts_with("vllm|") { vllm::reading(&v) } else if key.starts_with("redis|") { redis::reading(&v) } else if key.starts_with("dex|") { dex::reading(&v) } else { pulsar::reading(&v) };
+                let (a, b) = if key.starts_with("es|") { elastic::reading(&v) } else if key.starts_with("silo|") { silo::reading(&v) } else if key.starts_with("vllm|") { vllm::reading(&v) } else if key.starts_with("redis|") { redis::reading(&v) } else if key.starts_with("idb|") { indentiadb::reading(&v) } else if key.starts_with("dex|") { dex::reading(&v) } else { pulsar::reading(&v) };
                 s.hist.push_back((kube::now_secs(), a, b));
                 while s.hist.len() > 180 {
                     s.hist.pop_front();
                 }
-                if let Some(most) = if key.starts_with("vllm|") { Some(vllm::TRAIL) } else if key.starts_with("redis|") { Some(redis::TRAIL) } else if key.starts_with("dex|") { Some(dex::TRAIL) } else { None } {
+                if let Some(most) = if key.starts_with("vllm|") { Some(vllm::TRAIL) } else if key.starts_with("redis|") { Some(redis::TRAIL) } else if key.starts_with("idb|") { Some(indentiadb::TRAIL) } else if key.starts_with("dex|") { Some(dex::TRAIL) } else { None } {
                     s.trail.push((kube::now_secs(), v.clone()));
                     while s.trail.len() > most {
                         s.trail.remove(0);
@@ -270,7 +343,6 @@ impl KubedogApp {
             }
             Err(e) => s.error = Some(e),
         }
-        true
     }
 
     /// Start a read if it's due. `f` runs on its own thread.
@@ -302,7 +374,7 @@ impl KubedogApp {
                     }
                 }
             }
-            if !(self.power_off("pulsar") && self.power_off("silo") && self.power_off("vllm") && self.power_off("redis") && self.power_off("dex")) && !self.lists.contains_key(&Self::list_key(&c, Kind::Pods)) {
+            if !(self.power_off("pulsar") && self.power_off("silo") && self.power_off("vllm") && self.power_off("redis") && self.power_off("indentiadb") && self.power_off("dex")) && !self.lists.contains_key(&Self::list_key(&c, Kind::Pods)) {
                 self.fetch_list(&c, Kind::Pods);
             }
         }

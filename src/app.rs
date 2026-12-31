@@ -25,6 +25,7 @@ mod pulsar;
 mod silo;
 mod vllm;
 mod redis;
+mod indentiadb;
 mod dex;
 mod hive;
 mod grafana;
@@ -239,6 +240,7 @@ enum View {
 
 #[derive(Default)]
 struct ListState {
+    request: Option<Instant>,
     /// Bumped on every update, so cached views know when to rebuild.
     gen: u64,
     loading: bool,
@@ -792,6 +794,8 @@ pub struct KubedogApp {
     picks: picks::Picks,
     /// The row whose right-click menu is open: it stays marked while the mouse is in the menu.
     menu_row: Option<picks::Key3>,
+    /// The cell that was right-clicked, for what its menu offers.
+    menu_cell: rowmenu::Cell,
     shells: shells::Shells,
     backup: backup::Backup,
     update: update::Update,
@@ -823,6 +827,8 @@ pub struct KubedogApp {
     vllm_sel: Option<pg::PgId>,
     /// The Redis or Valkey instance open on the Redis superpower's page.
     redis_sel: Option<pg::PgId>,
+    /// The IndentiaDB open on its superpower's page.
+    idb_sel: Option<indentiadb::Id>,
     dex: dex::Dex,
     hive: hive::Hive,
     pod: pod::PodPage,
@@ -834,6 +840,7 @@ pub struct KubedogApp {
     pulsar_seen: std::cell::Cell<(u64, bool)>,
     vllm_seen: std::cell::Cell<(u64, bool)>,
     redis_seen: std::cell::Cell<(u64, bool)>,
+    idb_cache: std::cell::RefCell<HashMap<String, indentiadb::Cache>>,
     /// What's being typed in a cluster's namespaces box (context -> text).
     ns_edit: HashMap<String, String>,
     /// The column picker was asked for from the menu.
@@ -994,6 +1001,7 @@ impl KubedogApp {
             netlab: Default::default(),
             picks: Default::default(),
             menu_row: None,
+            menu_cell: rowmenu::Cell::Other,
             shells: Default::default(),
             backup: Default::default(),
             update: Default::default(),
@@ -1018,6 +1026,7 @@ impl KubedogApp {
             silo_sel: None,
             vllm_sel: None,
             redis_sel: None,
+            idb_sel: None,
             dex: dex::Dex::default(),
             hive: hive::Hive::default(),
             pod: pod::PodPage::default(),
@@ -1027,6 +1036,7 @@ impl KubedogApp {
             pulsar_seen: std::cell::Cell::new((0, false)),
             vllm_seen: std::cell::Cell::new((0, false)),
             redis_seen: std::cell::Cell::new((0, false)),
+            idb_cache: Default::default(),
             open_columns: false,
             system_light: false,
             shot_mouse: None,
@@ -1249,6 +1259,8 @@ impl KubedogApp {
             return;
         }
         st.loading = true;
+        let request = Some(Instant::now());
+        st.request = request;
         // Read for the first time: rows are shown while they come, and before that what was kept of last time.
         let first = st.fetched.is_none();
         let ctx = ctx.to_string();
@@ -1306,13 +1318,13 @@ impl KubedogApp {
                 // How long it took is said in Doctor for these too. Nothing is followed from here.
                 let ms = (began.elapsed().as_millis() as u64).max(1);
                 let how = bytes.filter(|_| result.is_ok()).map(|bytes| kube::ListHow { rv: None, first_ms: ms, all_ms: ms, bytes });
-                return Msg::List { key, result, rows, how, by_ns };
+                return Msg::List { key, request, result, rows, how, by_ns };
             }
             // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
             if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
                 let result = if kind == Kind::CustomResourceDefinitions { Ok(crds::discovered(k, &ctx)) } else { Err(scope::refusal(kind.resource())) };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, result, rows, how: None, by_ns: None };
+                return Msg::List { key, request, result, rows, how: None, by_ns: None };
             }
             // Secrets are asked without their values (see secrets.rs).
             let [o, how] = secrets::output(kind);
@@ -1413,7 +1425,7 @@ impl KubedogApp {
             let rows = result.as_ref().ok().map(|items| {
                 Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>
             });
-            Msg::List { key, result, rows, how, by_ns }
+            Msg::List { key, request, result, rows, how, by_ns }
         });
     }
 
@@ -1426,6 +1438,20 @@ impl KubedogApp {
                 self.namespaces.insert(ctx.to_string(), names);
                 self.kept_known_save(ctx);
             }
+        }
+        if matches!(
+            kind,
+            Kind::Pods | Kind::ReplicaSets | Kind::Deployments | Kind::StatefulSets
+        ) {
+            self.idb_revalidate(ctx);
+        }
+        if kind == Kind::Pods
+            && self.connected
+            && powers::power_of(self.view) == Some("indentiadb")
+            && !self.power_off("indentiadb")
+            && self.screenshot.is_none()
+        {
+            self.refresh_idb(false);
         }
         self.watch_list(ctx, kind);
         if kind == Kind::Deployments || kind == Kind::Nodes {
@@ -1609,6 +1635,7 @@ impl KubedogApp {
             View::Dex => self.dex_kinds(),
             View::Releases => self.releases_kinds(),
             View::Autoscaling => self.scaling_kinds(),
+            View::Hive if self.power_off("hive") => vec![],
             View::Hive => vec![Kind::Pods, Kind::Events, Kind::ResourceQuotas],
             View::Observatory => vec![Kind::Pods],
             View::Proxmox => vec![Kind::Pods, Kind::Nodes],
@@ -1630,6 +1657,9 @@ impl KubedogApp {
 
     /// Views that show CPU and memory usage from the metrics API.
     fn wants_metrics(&self) -> bool {
+        if self.view == View::Hive && self.power_off("hive") {
+            return false;
+        }
         matches!(
             self.view,
             View::ClusterOverview
@@ -1829,7 +1859,12 @@ impl KubedogApp {
                 }
                 // A cluster put aside in the sidebar: what was still on its way is dropped.
                 Msg::List { ref key, .. } | Msg::ListEarly { ref key, .. } if self.key_is_aside(key) => {}
-                Msg::List { key, result, rows, how, by_ns } => {
+                Msg::List { key, request, result, rows, how, by_ns } => {
+                    // A previous connection may still have a list in flight.
+                    if request.is_some() && self.lists.get(&key).and_then(|l| l.request) != request
+                    {
+                        continue;
+                    }
                     let kind = kind_from_key(&key);
                     let ctx = key.split('|').nth(1).unwrap_or("").to_string();
                     let st = self.lists.entry(key.clone()).or_default();
@@ -1898,6 +1933,12 @@ impl KubedogApp {
                 Msg::Text { key, result } if self.on_cluster_text(&key, &result) => {}
                 Msg::Text { key, result } if self.on_custom_text(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pg_text(&key, &result) => {}
+                Msg::Idb {
+                    ctx,
+                    key,
+                    ticket,
+                    result,
+                } => self.idb_answer(&ctx, &key, &ticket, &result),
                 Msg::Text { key, result } if self.on_served(&key, &result) => {}
                 Msg::Text { key, result } if self.on_rights(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pod(&key, &result) => {}
@@ -4658,6 +4699,9 @@ impl KubedogApp {
         let open = chosen.clone();
         let (ticked, put_aside) = aside::split_chosen(chosen, aside);
         self.active = ticked;
+        for ctx in self.active.clone() {
+            self.reset_idb(&ctx);
+        }
         self.aside = put_aside;
         self.split_keep_clusters();
         self.connected = true;
@@ -4711,6 +4755,9 @@ impl KubedogApp {
     }
 
     fn disconnect(&mut self) {
+        for ctx in self.active.clone() {
+            self.reset_idb(&ctx);
+        }
         self.rancher.clear();
         self.leave_layout();
         self.close_detail();
@@ -4933,6 +4980,9 @@ impl KubedogApp {
     }
 
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
+        if view == View::Hive && self.power_off("hive") {
+            return;
+        }
         let view = self.keda_alias(view);
         let cur = self.current_nav();
         let next = Nav {
@@ -5023,7 +5073,7 @@ impl KubedogApp {
             View::Proxmox => self.proxmox.sel.as_ref().map(|s| format!("{s:?}")),
             View::Aqua => self.aqua.sel.as_ref().map(|s| format!("{s:?}")),
             View::NetLab => self.netlab_sub(),
-            View::Op(i) => self.powers.sel.as_ref().map(|s| format!("{s:?}")).or_else(|| self.redis_sel.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("redis")).map(|s| format!("{s:?}"))).or_else(|| self.catalog.pick.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("openshift") && self.powers.os_tab == 5).map(|p| format!("{p:?}"))),
+            View::Op(i) => self.powers.sel.as_ref().map(|s| format!("{s:?}")).or_else(|| self.redis_sel.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("redis")).map(|s| format!("{s:?}"))).or_else(|| self.idb_sel.as_ref().filter(|_| powers::power_of(self.view) == Some("indentiadb")).map(|s| format!("{s:?}"))).or_else(|| self.catalog.pick.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("openshift") && self.powers.os_tab == 5).map(|p| format!("{p:?}"))),
             View::Incident => self.incident.sel.as_ref().map(|s| format!("{s:?}")),
             View::Resource(Kind::Pods) => self.split.as_ref().map(|s| s.key()),
             _ => None,
@@ -5047,7 +5097,7 @@ impl KubedogApp {
             View::Aqua => self.aqua.sel = None,
             View::NetLab => self.netlab_close(),
             View::Op(_) => {
-                if self.redis_sel.take().is_none() && self.powers.sel.take().is_none() {
+                if self.redis_sel.take().is_none() && self.idb_sel.take().is_none() && self.powers.sel.take().is_none() {
                     self.catalog.pick = None;
                 }
             }
@@ -5766,6 +5816,9 @@ impl KubedogApp {
         let mut pick_row: Option<(picks::Key3, bool)> = None;
         let mut menu_do: Option<rowmenu::RowDo> = None;
         let mut menu_on: Option<picks::Key3> = None;
+        // Which cell the right click was on: its menu can filter by that cell.
+        let right_click = ui.input(|i| i.pointer.secondary_clicked());
+        let mut menu_cell = if right_click { rowmenu::Cell::Other } else { self.menu_cell };
         // Where the rows and the Name header were drawn, to keep names in view when scrolled sideways.
         let mut sticky_rows: Vec<(egui::Rect, usize)> = vec![];
         let mut name_header: Option<egui::Rect> = None;
@@ -5924,6 +5977,9 @@ impl KubedogApp {
                     if *slot == Slot::Namespace {
                         row.col(|ui| {
                             cell_line(ui, line);
+                            if right_click && ui.rect_contains_pointer(ui.max_rect()) {
+                                menu_cell = rowmenu::Cell::Namespace;
+                            }
                             ui.add(egui::Label::new(RichText::new(&r.ns).color(TEXT_DEFAULT()).size(z(14.0))).truncate().selectable(false));
                         });
                     }
@@ -5978,6 +6034,9 @@ impl KubedogApp {
                         row.col(|ui| {
                             cell_line(ui, line);
                             let Some(c) = r.cells.get(ci) else { return };
+                            if right_click && kind == Kind::Pods && col == "Status" && ui.rect_contains_pointer(ui.max_rect()) {
+                                menu_cell = rowmenu::Cell::Status;
+                            }
                             match col {
                             "CPU Usage" | "Memory Usage" => {
                                 let cpu = col == "CPU Usage";
@@ -6114,11 +6173,17 @@ impl KubedogApp {
                         let picked = if pickable && self.picks.on(&k3) { self.picks.set.len() } else { 0 };
                         // The name takes its own clicks, so it gets the same menu.
                         // (Not on rows of an earlier run: what they name may be gone.)
+                        let by = match menu_cell {
+                            rowmenu::Cell::Namespace => Some(("namespace", r.ns.clone())),
+                            rowmenu::Cell::Status => all_cols.iter().position(|c| *c == "Status").and_then(|i| r.cells.get(i)).map(|c| ("status", c.text.clone())),
+                            rowmenu::Cell::Other => None,
+                        }
+                        .filter(|(_, v)| !v.trim().is_empty() && v != "-");
                         for resp in std::iter::once(row.response()).chain(name_resp.take()).filter(|_| !old) {
                             resp.context_menu(|ui| {
                                 dropdown::style(ui);
                                 menu_on = Some(k3.clone());
-                                if let Some(d) = self.row_menu(ui, &here, picked) {
+                                if let Some(d) = self.row_menu(ui, &here, picked, by.clone()) {
                                     menu_do = Some(d);
                                 }
                             });
@@ -6144,6 +6209,7 @@ impl KubedogApp {
                 });
             });
         });
+        self.menu_cell = menu_cell;
         if menu_on != self.menu_row {
             self.menu_row = menu_on;
             ui.ctx().request_repaint();
@@ -8698,6 +8764,7 @@ impl KubedogApp {
                         "readiness" => View::Readiness,
                         "security" => View::Security,
                         "access" => View::Access,
+                        "idbmodel" => powers::op_index("indentiadb").map(View::Op).unwrap_or(View::Helm),
                         "redismodel" => powers::op_index("redis").map(View::Op).unwrap_or(View::Helm),
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
@@ -8776,6 +8843,16 @@ impl KubedogApp {
             if self.connected && page == "vllmmodel" && self.vllm_sel.is_none() {
                 if let Some(ctx) = self.active.first().cloned() {
                     self.vllm_sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
+                    self.refresh_current(true);
+                }
+            }
+            if self.connected && page == "idbmodel" && self.idb_sel.is_none() {
+                if let Some(ctx) = self.active.first().cloned() {
+                    self.idb_sel = self.idb_picture(
+                        &ctx,
+                        self.ns_filter.as_deref().unwrap_or_default(),
+                        &std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default(),
+                    );
                     self.refresh_current(true);
                 }
             }
@@ -8997,6 +9074,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("silo") | Some("silocluster")) && !self.silo_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("vllm") | Some("vllmmodel")) && !self.vllm_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("op:redis") | Some("redismodel")) && !self.redis_ready());
+        let data_ready = data_ready && !(matches!(page.as_deref(), Some("op:indentiadb") | Some("idbmodel")) && !self.has_idb());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("dex") | Some("dexpage")) && !self.dex_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("security") && !self.security_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());

@@ -43,6 +43,8 @@ pub(super) const OPS: &[Op] = &[
     op("kafka", "Kafka (Strimzi)", &["kafkas.kafka.strimzi.io"], &["kafkatopics.kafka.strimzi.io", "kafkausers.kafka.strimzi.io", "kafkaconnects.kafka.strimzi.io"], &[], &[]),
     op("redis", "Redis", &["redis.redis.redis.opstreelabs.in", "redisfailovers.databases.spotahome.com", "redisenterpriseclusters.app.redislabs.com"], &[], &[], &[Kind::Pods, Kind::Services, Kind::StatefulSets, Kind::Deployments]),
     op("mongodb", "MongoDB", &["mongodbcommunity.mongodbcommunity.mongodb.com", "perconaservermongodbs.psmdb.percona.com"], &[], &[], &[]),
+    // Its operator's group was indentiagraph.io before.
+    op("indentiadb", "IndentiaDB", &["indentiagraphclusters.indentiadb.indentia.ai", "indentiagraphclusters.indentiagraph.io"], &["indentiagraphbackupsets.indentiadb.indentia.ai", "indentiagraphbackupsets.indentiagraph.io"], &[], &[Kind::Pods, Kind::Services, Kind::StatefulSets, Kind::Deployments, Kind::ReplicaSets, Kind::ConfigMaps]),
     op("rabbitmq", "RabbitMQ", &["rabbitmqclusters.rabbitmq.com"], &["queues.rabbitmq.com", "users.rabbitmq.com"], &[], &[]),
     op("flux", "Flux", &[flux::KS, flux::HR], &["gitrepositories.source.toolkit.fluxcd.io", "ocirepositories.source.toolkit.fluxcd.io", "buckets.source.toolkit.fluxcd.io", "helmrepositories.source.toolkit.fluxcd.io", "helmcharts.source.toolkit.fluxcd.io"], &[], &[]),
     op("flagger", "Flagger", &[flagger::CANARIES], &["metrictemplates.flagger.app", "alertproviders.flagger.app"], &[], &[Kind::Events]),
@@ -53,7 +55,7 @@ pub(super) const OPS: &[Op] = &[
     op("metallb", "MetalLB", &["ipaddresspools.metallb.io"], &["l2advertisements.metallb.io", "bgppeers.metallb.io", "bgpadvertisements.metallb.io"], &[], &[Kind::Services]),
     op("keycloak", "Keycloak", &["keycloaks.k8s.keycloak.org"], &["keycloakrealmimports.k8s.keycloak.org"], &[], &[]),
     images("vault", "Vault & OpenBao", "Vault and OpenBao server images"),
-    images("datastores", "Data stores", "Cassandra, CockroachDB, ClickHouse, Milvus, IndentiaDB and Fuseki"),
+    images("datastores", "Data stores", "Cassandra, CockroachDB, ClickHouse, Milvus and Fuseki"),
     images("inference", "Inference servers", "Ollama, SGLang, TEI, Triton, LMCache and llm-d"),
     images("accelerators", "NVIDIA components", "NVIDIA operators, KAI, Grove, Dynamo, DRA, CC Manager and DCGM Exporter"),
     images("netservices", "Network services", "DNS, ingress controllers, Cilium and Istio"),
@@ -221,8 +223,15 @@ impl KubedogApp {
                     return self.active.iter().any(|c| self.readable_list(c, Kind::Pods).is_some_and(|l| !l.components(id).is_empty()));
                 }
                 let gpu = id == "gpu" && self.active.iter().any(|c| self.refs(c, Kind::Nodes, "").unwrap_or_default().iter().any(|n| !opinfra::gpus(&n["status"]["allocatable"]).is_empty()));
-                let redis = id == "redis" && self.has_redis();
-                gpu || redis || OPS[i as usize].find.iter().any(|k| self.active.iter().any(|c| self.powers.seen.get(&(c.clone(), k.to_string())) == Some(&Seen::Yes)))
+                // A database can run without an operator. Use the same discovery as its page.
+                let database =
+                    (id == "redis" && self.has_redis()) || (id == "indentiadb" && self.has_idb());
+                gpu || database
+                    || OPS[i as usize].find.iter().any(|k| {
+                        self.active.iter().any(|c| {
+                            self.powers.seen.get(&(c.clone(), k.to_string())) == Some(&Seen::Yes)
+                        })
+                    })
             }
         }
     }
@@ -667,14 +676,7 @@ impl KubedogApp {
         });
         if let Some((id, c)) = change {
             let ids: Vec<String> = if id.is_empty() { list.iter().map(|(_, row)| row.0).filter(|id| *id != "monitoring").map(str::to_string).collect() } else { vec![id] };
-            for id in ids {
-                if id == "rancher" && c == Choice::Off { self.rancher.clear(); }
-                match c {
-                    Choice::Auto => self.switches_mut().remove(&id),
-                    Choice::On => self.switches_mut().insert(id, "on".into()),
-                    Choice::Off => self.switches_mut().insert(id, "off".into()),
-                };
-            }
+            self.set_powers(ids, c);
             self.save();
             again = c != Choice::Off;
         }
@@ -685,6 +687,21 @@ impl KubedogApp {
 }
 
 impl KubedogApp {
+    /// Switch these superpowers. The caller saves.
+    pub(super) fn set_powers(&mut self, ids: Vec<String>, c: Choice) {
+        for id in ids {
+            if id == "rancher" && c == Choice::Off {
+                self.rancher.clear();
+            }
+            match c {
+                Choice::Auto => self.switches_mut().remove(&id),
+                Choice::On => self.switches_mut().insert(id, "on".into()),
+                Choice::Off => self.switches_mut().insert(id, "off".into()),
+            };
+        }
+        self.idb_drop_ended();
+    }
+
     /// The row of a merged superpower in Settings > Superpowers: its name, with nothing to switch (each tab's
     /// switch is its own row under it).
     fn settings_merged(&self, ui: &mut Ui, name: &str, ids: &[&str], line: bool) {
@@ -708,7 +725,7 @@ fn settings_rows(by_name: bool) -> &'static [(usize, SettingsRow)] {
 }
 
 fn build_settings_rows(by_name: bool) -> Vec<(usize, SettingsRow)> {
-    let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, if !o.images.is_empty() { o.images.to_string() } else { o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" } }))).collect());
+    let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, if !o.images.is_empty() { o.images.to_string() } else { o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else if o.id == "indentiadb" { ", pods and workloads running IndentiaDB (IndentiaGraph)" } else { "" } }))).collect());
     let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
     // Security's tabs (Images, Policies) sit under it, indented.
     let mut list = secpage::tabs_under_security(list);

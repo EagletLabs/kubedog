@@ -21,7 +21,6 @@ pub(super) fn product(image: &str) -> Option<(&'static str, &'static str)> {
         "cockroach" | "cockroachdb" => ("datastores", "CockroachDB"),
         "clickhouse-server" => ("datastores", "ClickHouse"),
         "milvus" => ("datastores", "Milvus"),
-        "indentiadb" | "indentiadb-trial" => ("datastores", "IndentiaDB"),
         "fuseki" | "jena-fuseki" => ("datastores", "Jena Fuseki"),
         "llm-d-router-endpoint-picker" | "llm-d-inference-scheduler" => {
             ("inference", "llm-d endpoint picker")
@@ -777,10 +776,8 @@ mod tests {
             Some(("vault", "Vault"))
         );
         assert_eq!(product("openbao/openbao:2"), Some(("vault", "OpenBao")));
-        assert_eq!(
-            product("indentiadb-trial:latest"),
-            Some(("datastores", "IndentiaDB"))
-        );
+        // It has a page of its own.
+        assert_eq!(product("indentiadb-trial:latest"), None);
         assert_eq!(product("vault-k8s:1"), None);
         assert_eq!(product("tools/controller:v1"), None);
         assert_eq!(

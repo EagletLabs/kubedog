@@ -93,6 +93,7 @@ impl KubedogApp {
         self.vllm_sel = None;
         self.dex.sel = None;
         self.redis_sel = None;
+        self.idb_sel = None;
         self.incident.sel = None;
         self.grafana.sel = None;
         self.hive.node = None;
@@ -143,6 +144,8 @@ impl KubedogApp {
         }
         self.leave_layout();
         self.select_layout();
+        // The other menu may have it switched off.
+        self.idb_drop_ended();
         self.close_detail();
         self.custom_sel = None;
         self.back.clear();
@@ -180,7 +183,7 @@ fn category(v: View) -> usize {
 
 pub(super) fn power_category(id: &str) -> usize {
     match id {
-        "postgres" | "elastic" | "datastores" | "redis" | "mongodb" => 1,
+        "postgres" | "elastic" | "datastores" | "redis" | "mongodb" | "indentiadb" => 1,
         "silo" | "ceph" | "longhorn" | "trident" | "linstor" | "snapshots" | "backups" => 2,
         "vllm" | "inference" | "kserve" | "inferencepools" | "kuberay" | "lws" => 3,
         "gpu" | "accelerators" => 4,
@@ -208,6 +211,7 @@ fn summary(v: View) -> &'static str {
         "elastic" => "ECK clusters and licences",
         "redis" => "Redis and Valkey",
         "mongodb" => "MongoDB clusters",
+        "indentiadb" => "Editions and licences",
         "snapshots" => "Snapshot readiness",
         "linstor" => "Piraeus clusters",
         "trident" => "Storage orchestrators",

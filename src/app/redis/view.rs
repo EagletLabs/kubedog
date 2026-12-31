@@ -14,12 +14,12 @@ pub(super) struct Acts {
 
 // ---------- small pieces ----------
 
-fn text_at(ui: &Ui, x: f32, y: f32, text: &str, size: f32, col: Color32, max: f32) {
+pub(in crate::app) fn text_at(ui: &Ui, x: f32, y: f32, text: &str, size: f32, col: Color32, max: f32) {
     label_at(ui, ui.painter(), egui::pos2(x, y), text, size, col, max);
 }
 
 /// Text that wraps in `width` and is cut with an ellipsis after `rows`. Returns its height.
-fn wrapped(ui: &Ui, x: f32, y: f32, text: &str, size: f32, col: Color32, width: f32, rows: usize) -> f32 {
+pub(in crate::app) fn wrapped(ui: &Ui, x: f32, y: f32, text: &str, size: f32, col: Color32, width: f32, rows: usize) -> f32 {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(z(size)), col, width.max(10.0));
     job.wrap.max_rows = rows;
     job.wrap.overflow_character = Some('…');
@@ -30,7 +30,7 @@ fn wrapped(ui: &Ui, x: f32, y: f32, text: &str, size: f32, col: Color32, width: 
 }
 
 /// A pill painted at `right`, centred on `y`. Returns where it starts.
-fn paint_pill(ui: &Ui, right: f32, y: f32, text: &str, col: Color32) -> f32 {
+pub(in crate::app) fn paint_pill(ui: &Ui, right: f32, y: f32, text: &str, col: Color32) -> f32 {
     let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(z(11.5)), col);
     let (w, h) = (g.size().x + u(18.0), g.size().y + u(6.0));
     let r = egui::Rect::from_min_size(egui::pos2(right - w, y - h / 2.0), egui::vec2(w, h));
@@ -476,7 +476,7 @@ fn pods_table(ui: &mut Ui, m: &Model, acts: &mut Acts) {
 }
 
 /// A line of the setup: what it is, its value, and under it what that means.
-fn setting_row(ui: &mut Ui, label: &str, flag: &str, value: &str, meaning: &str) {
+pub(in crate::app) fn setting_row(ui: &mut Ui, label: &str, flag: &str, value: &str, meaning: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(z(13.0)).color(TEXT_MUTED()));
         if !flag.is_empty() {
@@ -560,7 +560,7 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
 }
 
 /// The checks, each with its whole text: what to do is the point here, so nothing is cut.
-fn check_list(ui: &mut Ui, list: &[Check]) {
+pub(in crate::app) fn check_list(ui: &mut Ui, list: &[Check]) {
     let (short, long): (Vec<&Check>, Vec<&Check>) = list.iter().partition(|c| c.detail.len() <= 70);
     pg::check_panel_of(ui, list, &short.into_iter().cloned().collect::<Vec<_>>());
     for c in long {

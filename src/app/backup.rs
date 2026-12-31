@@ -432,6 +432,8 @@ impl KubedogApp {
         let Some((mut p, _)) = self.backup.waiting.take() else { return };
         // What changed here since the file was read stays: a file never switches Air-gapped off or the look on.
         let now = &self.prefs;
+        // Neither does it give back a login or a superpower that was switched off since.
+        (p.logins, p.layouts) = (now.logins.clone(), now.layouts.clone());
         p.airgapped |= now.airgapped;
         p.airgapped_auto = now.airgapped && now.airgapped_auto;
         p.update_check &= now.update_check;
@@ -821,6 +823,19 @@ mod tests {
     fn not_a_file_of_ours() {
         let here = Prefs::default();
         assert!(import_into(&here, &serde_json::json!({"kubedog_settings": 1}), &|_| true).is_err());
+    }
+
+    #[test]
+    fn a_file_read_earlier_gives_no_access_back() {
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.active = vec!["c".into()];
+        a.select_layout();
+        a.prefs.logins = vec!["idb|c|shop|StatefulSet|db|1".into()];
+        a.backup.waiting = Some((Box::new(a.prefs.clone()), String::new()));
+        a.prefs.logins.clear();
+        a.switches_mut().insert("indentiadb".into(), "off".into());
+        a.backup_apply();
+        assert!(a.prefs.logins.is_empty() && a.power_off("indentiadb"));
     }
 
     #[test]

@@ -173,6 +173,7 @@ The short version is in the [README](../README.md). This is the whole list.
     named in whole, the others are found anywhere in the column; `*` stands for any letters (`ns:shop*`);
     `>`, `<`, `>=`, `<=` and `=` compare numbers and times (`s`, `m`, `h`, `d`, `w`); a `-` in front leaves those
     rows out (`-namespace:kube-system`). In Auto, the same key twice means either, different keys mean both. Words such as `nginx:1.25` or `10.0.0.1:80` stay plain words (only a known key makes a chip).
+    A right-click on a namespace in a list, or on a pod's status, offers **Filter this namespace** or **Filter this status**.
   - A word becomes a chip when a space follows it, on Enter or when you leave the box; Backspace in an empty box
     takes the last chip back into it to change it. While typing, the keys that start so are offered under the box,
     and after `key:` the values the list has (namespaces, nodes, statuses, labels, with how many rows have each;
@@ -421,7 +422,7 @@ The short version is in the [README](../README.md). This is the whole list.
     looked at.
 - **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, Rook Ceph,
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten; see below), Flux as a chain, Flagger's canaries;
-  Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
+  Strimzi, Redis, MongoDB, IndentiaDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
   - **Certificates: why one is stuck, and what uses it.** A card lists the certificates that need a look, the worst
     first. For each: its request, order and challenge as cert-manager made them, and the issuer, read as one chain
@@ -740,7 +741,7 @@ The short version is in the [README](../README.md). This is the whole list.
   Click **Configure** beside a component to open its settings in place. Shared certificates are at the top of Superpowers.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
-  than they use, quotas, and what your account may do.
+  than they use, quotas, and what your account may do. The Pods list has a button next to the filter unless Pod Hive is switched off.
 - **Accounts with a few namespaces** (Rancher projects, for example): list the namespaces per cluster and
   everything that needs no cluster-wide right works: custom kinds are found without reading their
   definitions, nodes are shown as seen from your pods, Helm is read per namespace, and pages say what
@@ -1011,6 +1012,48 @@ The short version is in the [README](../README.md). This is the whole list.
     the name of the secret is shown, never what's in it). A config file that is mounted isn't read, so what only
     it says is "not seen", not "off". Off in Settings > Superpowers reads nothing for it, not even the pods. For
     AI: which instances there are, their state word and the headings of Kubedog's own checks; no argument.
+- **IndentiaDB**, also called IndentiaGraph (a graph database): Enterprise, Community Edition and Trial, found by their
+  pods, whether its operator made them or not:
+  - **Found by:** an image named `indentiadb` or `indentiagraph` (also with `-enterprise`, `-community` or `-trial`), or
+    the command `indentiagraph serve`. Auto also checks known workload templates. An explicit helper command, a router
+    and a Job's pods don't count. A StatefulSet, standalone ReplicaSet or Deployment
+    with 0 replicas is shown as Switched off. Kubedog follows the controlling ReplicaSet to its Deployment when
+    it can read that parent. Otherwise the ReplicaSet stays separate. When its pods' labels fit a Deployment that is short of
+    pods, how many of that Deployment's pods are ready isn't said; what its known pods show still is. Permission belongs to one workload and
+    a replacement with the same name needs its own permission. Before asking a pod, Kubedog checks its UID,
+    API port, restarts and controlling workload through Kubernetes. If those reads fail, it skips the pod.
+    Reconnecting, stopping access, switching IndentiaDB Off or changing the pods or their API ports clears readings
+    and charts. So does a restart, or a pod that can't be asked any more (it keeps stopping, or is being deleted). A request that is under way then stops: its port forward ends and no further address is asked.
+  - **Edition:** what the server says of itself, once you let Kubedog look inside; until then the name of its image
+    (`indentiadb` is the Community Edition, `indentiagraph` is Enterprise), and the page says which of the two it is.
+  - **Mode:** single node, HA with its number of nodes, or a cluster too small for HA. The server decides that by
+    `[cluster] enabled` in its configuration, so that's read from its config map, not guessed from the number of pods.
+    Invalid settings leave the mode unknown. With it: shards and copies, its own TLS, whether updates are kept at a restart, production mode, access rules in
+    search and the text search engine. Only these settings are taken; no address, key or password.
+  - **Front page:** a summary (instances, pods ready, modes, editions, the first licence to end) and a card for each
+    instance, the worst first. Below, the operator's IndentiaGraphClusters and backup sets.
+  - **An instance's page:** a verdict with why and what to do, its pods (node, restarts, leader or follower, what each
+    says of itself, its volume), the services that reach it with an address for
+    each API (SPARQL and Elasticsearch-compatible), and its edition, licence, version and ports.
+  - **Why it's red, from the pods alone:** can't be placed (with the scheduler's words), image can't be pulled, keeps
+    stopping, killed for memory, no pods, not ready, restarted in the last day, no volume, a confirmed cluster of two (no majority),
+    several pods that don't form a cluster (cluster mode off, or the Community Edition), most pods of a cluster on one
+    node, access rules switched off, or search writes that aren't copied to the other nodes.
+  - **Why it stopped, in its own words:** a current server leaves a line with its pod when it can't start or go on, and
+    the page says what it means and what to do: damaged or missing data (with the part: index, WAL, cluster log),
+    a full disk, a key it can't get, a setting or licence it refuses, and so on. Only known words are read; an older
+    version, or anything else, is "It keeps stopping".
+  - **After you allow it** (`/_license`, `/ready` and `/metrics` of its pods, without a login, through a short-lived port
+    forward, six pods at most): a trial or licence that has ended (its pods stay ready while requests are refused) or
+    ends within 14 days. The earliest reported end counts, including timestamp offsets. A date alone includes
+    that whole UTC day. Remaining days count down from the reading. An unknown end is shown separately from the free edition. Also shown are the reason
+    a pod gives for not being ready, a full disk, and, where its metrics are open, queries a second,
+    failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
+    are a warning only when the response contains recognisable product metrics. An external access warning
+    also needs a service targeting that pod's graph API. An unrecognised readiness response stays unknown.
+  - **What's never done:** no query is run, nothing stored in it is read, and no key or login is used. For AI: which
+    instances there are, their edition and state, and the headings of Kubedog's own checks. An instance page adds
+    readiness for its own pods. Event messages and the licence holder stay out.
 - **Dex** (the OpenID Connect login server, dexidp/dex):
   - **Front page:** a summary and a card for every Dex: a state (Working, To look at, Partly down, Starting,
     Down, Broken) as the colour of its edge, the issuer's address, pods ready, the version (the tag of its
@@ -1161,7 +1204,7 @@ Component pages match known container image names. Renamed images can be missed 
 | Page | Components |
 |---|---|
 | Vault & OpenBao | Vault and OpenBao |
-| Data stores | Cassandra, CockroachDB, ClickHouse, Milvus, IndentiaDB and Apache Jena Fuseki |
+| Data stores | Cassandra, CockroachDB, ClickHouse, Milvus and Apache Jena Fuseki. IndentiaDB has its own page. |
 | Inference servers | Ollama, SGLang, Text Embeddings Inference, Triton and LMCache. vLLM retains its own page. |
 | NVIDIA components | GPU Operator, Network Operator, DRA driver, Confidential Computing Manager, NIM Operator and DCGM Exporter |
 | Network services | CoreDNS, ExternalDNS, Traefik, NGINX Ingress, Cilium, Envoy Gateway and Istio |

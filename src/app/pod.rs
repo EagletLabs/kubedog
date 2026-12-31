@@ -61,7 +61,12 @@ impl PodPage {
 // ---------- reading a pod ----------
 
 pub(super) fn cond<'a>(o: &'a Value, t: &str) -> Option<&'a Value> {
-    o["status"]["conditions"].as_array()?.iter().find(|c| c["type"] == t)
+    o["status"]["conditions"].as_array()?.iter().find(|c| cond_type(c) == t)
+}
+
+/// A condition's name. Kubernetes calls the field `type`; IndentiaDB's operator writes `conditionType`.
+pub(super) fn cond_type(c: &Value) -> &str {
+    c["type"].as_str().or_else(|| c["conditionType"].as_str()).unwrap_or("")
 }
 
 pub(super) fn time_of(v: &Value) -> Option<i64> {

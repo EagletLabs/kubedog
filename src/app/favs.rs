@@ -68,6 +68,7 @@ impl KubedogApp {
                 self.silo_sel = None;
                 self.vllm_sel = None;
                 self.redis_sel = None;
+                self.idb_sel = None;
                 self.dex.sel = None;
                 self.hive.node = None;
                 self.grafana.sel = None;

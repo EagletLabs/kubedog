@@ -350,6 +350,7 @@ impl KubedogApp {
         self.namespaces.remove(ctx);
         // What the account may read is asked again.
         scope::forget(&self.scopes, ctx);
+        self.reset_idb(ctx);
         self.lists.retain(|k, _| k.split('|').nth(1) != Some(ctx));
         self.metrics.remove(ctx);
         self.list_cache = None;

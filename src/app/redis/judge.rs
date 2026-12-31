@@ -8,7 +8,7 @@ use super::*;
 // ---------- the image ----------
 
 /// "docker.io/bitnami/redis:7.2.4-debian-12" is "redis": the last part of the repository, in lower case.
-pub(super) fn image_name(image: &str) -> String {
+pub(in crate::app) fn image_name(image: &str) -> String {
     let no_digest = image.split('@').next().unwrap_or("");
     let repo = no_digest.rsplit_once(':').filter(|x| !x.1.contains('/')).map(|x| x.0).unwrap_or(no_digest);
     repo.rsplit('/').next().unwrap_or("").to_lowercase()
@@ -16,7 +16,7 @@ pub(super) fn image_name(image: &str) -> String {
 
 /// The tag of an image as the version: "redis:8.0.1-alpine" is "8.0.1". Without a tag (or latest) it isn't pinned;
 /// by digest only, not known.
-pub(super) fn version_of(image: &str) -> Option<String> {
+pub(in crate::app) fn version_of(image: &str) -> Option<String> {
     let (no_digest, digest) = match image.split_once('@') {
         Some((a, _)) => (a, true),
         None => (image, false),
@@ -79,7 +79,7 @@ pub(super) fn parse_memory(text: &str) -> Option<f64> {
 }
 
 /// Bytes the way a person reads them: "256 Mi", "1.5 Gi".
-pub(super) fn bytes(b: f64) -> String {
+pub(in crate::app) fn bytes(b: f64) -> String {
     let (v, u) = resources::fmt_mem(b);
     format!("{v} {u}")
 }
@@ -192,7 +192,7 @@ pub(super) fn gauge_series(trail: &[(i64, Value)], key: &str) -> Vec<f64> {
 }
 
 /// A counter's rate per second between each two readings; a pod that started again leaves a gap, left out.
-pub(super) fn rate_series(trail: &[(i64, Value)], key: &str) -> Vec<f64> {
+pub(in crate::app) fn rate_series(trail: &[(i64, Value)], key: &str) -> Vec<f64> {
     trail
         .windows(2)
         .filter_map(|w| {
@@ -217,7 +217,7 @@ fn gained(trail: &[(i64, Value)], key: &str, span: i64) -> (f64, f64) {
     (sum, secs)
 }
 
-pub(super) fn rate_now(trail: &[(i64, Value)], key: &str) -> Option<f64> {
+pub(in crate::app) fn rate_now(trail: &[(i64, Value)], key: &str) -> Option<f64> {
     let (sum, secs) = gained(trail, key, RATE);
     (secs > 0.0).then(|| sum / secs)
 }
@@ -318,7 +318,7 @@ pub(super) fn series(trail: &[(i64, Value)]) -> Series {
 }
 
 /// A rate of operations: "1 240", "86", "0.4".
-pub(super) fn per_second(x: f64) -> String {
+pub(in crate::app) fn per_second(x: f64) -> String {
     if x >= 10.0 {
         spaced(x)
     } else if x >= 0.05 {
@@ -329,7 +329,7 @@ pub(super) fn per_second(x: f64) -> String {
 }
 
 /// A count with spaces: 12 400.
-pub(super) fn spaced(n: f64) -> String {
+pub(in crate::app) fn spaced(n: f64) -> String {
     let s = format!("{:.0}", n.abs());
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
@@ -378,7 +378,7 @@ impl Finding {
 
 /// How an instance is reached from inside and from outside the cluster.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Svc {
+pub(in crate::app) struct Svc {
     pub name: String,
     /// "cache.shop.svc:6379"
     pub address: String,
@@ -391,7 +391,7 @@ pub(super) struct Svc {
 }
 
 /// Whether a service is open to more than the cluster.
-pub(super) fn exposed(s: &Svc) -> bool {
+pub(in crate::app) fn exposed(s: &Svc) -> bool {
     matches!(s.kind.as_str(), "NodePort" | "LoadBalancer")
 }
 
