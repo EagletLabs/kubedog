@@ -102,7 +102,7 @@ Find searches protected Secret values only after you reveal them. Click the filt
 
 ## Superpowers
 
-Under **Databases → IndentiaDB**, Kubedog reads Kubernetes objects first. **Look inside** lets it ask the pods of that workload for their licence, readiness and metrics without logging in. A replacement workload needs permission again.
+Under **Databases → IndentiaDB**, Kubedog reads Kubernetes objects first. **Look inside** lets it ask the pods of that workload for their licence, readiness and metrics without logging in. **Stop looking** works even with no running pods. A replacement workload needs permission again.
 
 Search the [Superpowers catalog](https://kubedog.eaglet.nl/superpowers/) to find diagnostics for the tools running in your clusters. Choose **Auto**, **On** or **Off** in **Settings → Superpowers**. Start in **Incident Room → Needs a look** to see findings across enabled integrations.
 

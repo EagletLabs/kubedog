@@ -516,6 +516,12 @@ pub(super) struct Cache {
     models: HashMap<Id, (ModelStamp, Arc<Model>)>,
 }
 
+impl Model {
+    fn can_stop(&self) -> bool {
+        self.allowed
+    }
+}
+
 impl KubedogApp {
     fn idb_stamp(&self, ctx: &str, kind: Kind) -> Stamp {
         self.lists
@@ -829,11 +835,14 @@ impl KubedogApp {
             self.idb_sel = None;
             return;
         }
+        let key = Self::idb_key(id);
         let Some(f) = self.idb_found(id) else {
             ui.label(RichText::new("It isn't there any more, or isn't read yet.").color(TEXT_SUBTLE()));
+            if self.login_allowed(&key) && button(ui, "Stop looking", false, false) {
+                self.allow_login(&key, false);
+            }
             return;
         };
-        let key = Self::idb_key(id);
         let m = self.idb_model(f);
         let mut acts = view::Acts::default();
         view::top(ui, &m, &mut acts);
@@ -1236,5 +1245,18 @@ mod tests {
             },
         );
         assert!(a.power_found("indentiadb"));
+    }
+
+    #[test]
+    fn can_revoke_without_running_pods() {
+        let mut a = sample(vec![db("a", "StatefulSet", "db")]);
+        let mut f = (*a.idbs("c")[0]).clone();
+        f.pods.clear();
+        f.want = Some(0);
+        a.screenshot = None;
+        a.prefs.logins.push(KubedogApp::idb_key(&f.id));
+        assert!(a.build_idb_model(f.clone()).can_stop());
+        a.prefs.logins.clear();
+        assert!(!a.build_idb_model(f).can_stop());
     }
 }

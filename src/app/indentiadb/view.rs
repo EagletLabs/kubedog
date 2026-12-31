@@ -128,15 +128,25 @@ fn card_face(ui: &Ui, r: egui::Rect, m: &Model, multi: bool, hovered: bool) {
 
 /// The top line: where it is, what it is, and the way to stop looking.
 pub(super) fn top(ui: &mut Ui, m: &Model, acts: &mut Acts) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} /", m.f.id.ns)).size(z(20.0)).color(TEXT_SUBTLE()));
-        ui.label(RichText::new(format!("{} {}", m.f.id.kind, m.f.id.name)).size(z(20.0)).color(TEXT_DEFAULT()));
-        pill(ui, &format!("IndentiaDB {}", edition_word(m)), edition_color(m));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if m.allowed && !askable(&m.f).is_empty() {
-                acts.forget = button(ui, "Stop looking", false, false);
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!("{} /", m.f.id.ns))
+                .size(z(20.0))
+                .color(TEXT_SUBTLE()),
+        );
+        ui.label(
+            RichText::new(format!("{} {}", m.f.id.kind, m.f.id.name))
+                .size(z(20.0))
+                .color(TEXT_DEFAULT()),
+        );
+        pill(
+            ui,
+            &format!("IndentiaDB {}", edition_word(m)),
+            edition_color(m),
+        );
+        if m.can_stop() {
+            acts.forget = button(ui, "Stop looking", false, false);
+        }
     });
     ui.label(RichText::new(match &m.f.made_by {
         Some((kind, name)) => format!("Made by the operator's {kind} {name}"),
