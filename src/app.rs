@@ -6278,8 +6278,13 @@ impl KubedogApp {
     /// Cluster overview: health bars per kind, resource usage
     /// per context, nodes above a usage threshold.
     fn cluster_overview(&mut self, ui: &mut Ui) {
-        self.header(ui, false, None, false);
-        let ctxs = self.active.clone();
+        self.header(ui, true, None, false);
+        let ctxs: Vec<_> = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .cloned()
+            .collect();
         let rows_of = |s: &Self, k: Kind| -> Option<Vec<Row>> {
             let mut out = vec![];
             let mut any = false;
@@ -6520,7 +6525,12 @@ impl KubedogApp {
     /// Workloads overview.
     fn workloads_overview(&mut self, ui: &mut Ui) {
         self.header(ui, true, None, false);
-        let ctxs = self.active.clone();
+        let ctxs: Vec<_> = self
+            .active
+            .iter()
+            .filter(|c| self.ctx_shown(c))
+            .cloned()
+            .collect();
         let ns = self.ns_filter.clone();
         let rows_of = |s: &Self, k: Kind| -> Option<Vec<(String, Row)>> {
             let mut out = vec![];

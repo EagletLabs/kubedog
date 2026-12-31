@@ -204,7 +204,13 @@ impl KubedogApp {
             if let Some(l) = self.lists.get(&Self::list_key(c, k)) {
                 if l.fetched.is_some() {
                     any = true;
-                    out.extend(l.rows.iter().cloned().map(|r| (c.clone(), r)));
+                    out.extend(
+                        l.rows
+                            .iter()
+                            .filter(|r| !k.namespaced() || self.ns_ok(&r.ns))
+                            .cloned()
+                            .map(|r| (c.clone(), r)),
+                    );
                 }
             }
         }
@@ -502,8 +508,7 @@ impl KubedogApp {
     pub(super) fn workloads_dashboard(&self, ui: &mut Ui, ns: &Option<String>) -> Option<Selected> {
         let mut open: Option<Selected> = None;
         let _ = ns;
-        let keep = |r: &Row| self.ns_ok(&r.ns);
-        let pods: Vec<(String, Row)> = self.rows_all(Kind::Pods).unwrap_or_default().into_iter().filter(|(_, r)| keep(r)).collect();
+        let pods = self.rows_all(Kind::Pods).unwrap_or_default();
 
         // Deployments and StatefulSets not yet at their desired state, if any.
         let mut rolling: Vec<(String, Kind, Value)> = vec![];
@@ -656,6 +661,20 @@ impl KubedogApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_tiles_follow_the_list_namespace() {
+        let mut app = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        app.load_demo();
+        app.ns_filter = Some("default".into());
+        for kind in [Kind::Events, Kind::Pods, Kind::Deployments, Kind::Nodes] {
+            let rows = app.rows_all(kind).unwrap();
+            let list = app.build_list_cache(kind, String::new(), "Name", true);
+            assert_eq!(rows.len(), list.rows.len(), "{kind:?}");
+        }
+        app.ns_toggle("shop");
+        assert_eq!(app.rows_all(Kind::Events).unwrap().len(), 2);
+    }
 
     #[test]
     fn layout_helpers() {

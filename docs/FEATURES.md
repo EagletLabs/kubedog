@@ -41,8 +41,9 @@ The short version is in the [README](../README.md). This is the whole list.
   - The colour also marks the node cards of Cluster > Overview (each cluster's nodes together), the cluster cards
     under Resource Usage, and the "can't list" notes above a list. Settings > Clusters picks a cluster's colour
     (8 to choose from) and short name.
-- **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it. CPU and
-  memory open the nodes with the busiest first, warnings open Events with the warnings first.
+- **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it.
+  Pod, deployment and warning counts follow the selected namespaces. CPU and memory open the nodes with
+  the busiest first, warnings open Events with the warnings first.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
   - CPU and memory bars, a filter box and sorting.
