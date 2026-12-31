@@ -1033,7 +1033,9 @@ The short version is in the [README](../README.md). This is the whole list.
     version, or anything else, is "It keeps stopping".
   - **After you allow it** (`/_license`, `/ready` and `/metrics` of its pods, without a login, through a short-lived port
     forward, six pods at most): a trial or licence that has ended (its pods stay ready while requests are refused) or
-    ends within 14 days, the reason a pod gives for not being ready, a full disk, and, where its metrics are open, queries a second,
+    ends within 14 days. The earliest reported end counts, including timestamp offsets. A date alone includes
+    that whole UTC day. An unknown end is shown separately from the free edition. Also shown are the reason
+    a pod gives for not being ready, a full disk, and, where its metrics are open, queries a second,
     failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
     are a warning: current versions only do that when no login is set up.
   - **What's never done:** no query is run, nothing stored in it is read, and no key or login is used. For AI: which

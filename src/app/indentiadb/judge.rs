@@ -45,10 +45,16 @@ pub(super) struct Licence {
     pub key: bool,
     pub until: Option<String>,
     pub days: Option<i64>,
+    pub expiry: Option<i64>,
     pub to: Option<String>,
 }
 
 pub(super) fn licence(v: &Value) -> Option<Licence> {
+    licence_at(v, kube::now_secs())
+}
+
+fn licence_at(v: &Value, now: i64) -> Option<Licence> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
     let kind = v["type"].as_str()?;
     let edition = match kind {
         "trial" => Edition::Trial,
@@ -56,7 +62,49 @@ pub(super) fn licence(v: &Value) -> Option<Licence> {
         "licensed" | "internal" => if v["edition"] == "community" { Edition::Community } else { Edition::Enterprise },
         _ => return None,
     };
-    Some(Licence { edition, key: kind == "licensed", until: v["expires_at"].as_str().map(String::from), days: v["days_remaining"].as_i64(), to: v["issued_to"].as_str().filter(|t| !t.is_empty()).map(String::from) })
+    // A date alone includes the whole UTC day. A timestamp names the actual instant.
+    let date = v["expires_at"].as_str().and_then(|s| {
+        let stamp = if s.len() == 10 {
+            format!("{s}T23:59:59Z")
+        } else {
+            s.into()
+        };
+        let end = OffsetDateTime::parse(&stamp, &Rfc3339)
+            .ok()?
+            .unix_timestamp();
+        Some((end, s.to_owned()))
+    });
+    let count = v["days_remaining"]
+        .as_i64()
+        .and_then(|d| now.checked_add(d.checked_mul(86400)?));
+    // Keep the earlier evidence. Don't display a contradictory later date beside the count.
+    let (expiry, until) = match (date, count) {
+        (Some((end, _)), Some(c))
+            if (end - now).div_euclid(86400) > (c - now).div_euclid(86400) =>
+        {
+            (Some(c), None)
+        }
+        (Some((end, s)), _) => (Some(end), Some(s)),
+        (None, c) => (c, None),
+    };
+    let days = expiry.map(|end| {
+        if until.is_some() && end == now {
+            -1
+        } else {
+            (end - now).div_euclid(86400)
+        }
+    });
+    Some(Licence {
+        edition,
+        key: kind == "licensed",
+        until,
+        days,
+        expiry,
+        to: v["issued_to"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(String::from),
+    })
 }
 
 /// The licence in words, and how it stands.
@@ -65,8 +113,19 @@ pub(super) fn licence_words(l: &Licence) -> (String, Tone) {
     match (l.days, &l.until) {
         (Some(d), Some(u)) if d < 0 => (format!("{what} ended on {u}"), Tone::Danger),
         (Some(d), Some(u)) => (format!("{what} until {u} ({})", if d == 0 { "today is the last day".into() } else { format!("{} left", face::many(d, "day")) }), if d <= SOON { Tone::Warning } else { Tone::Success }),
+        (Some(d), None) if d < 0 => (format!("{what} ended"), Tone::Danger),
+        (Some(0), None) => (format!("{what} ends today"), Tone::Warning),
+        (Some(d), None) => (
+            format!("{what} ends in {}", face::many(d, "day")),
+            if d <= SOON {
+                Tone::Warning
+            } else {
+                Tone::Success
+            },
+        ),
         _ if l.edition == Edition::Community => ("free, doesn't end".into(), Tone::Success),
-        _ => ("no end date".into(), Tone::Success),
+        _ if l.edition == Edition::Enterprise && !l.key => ("no licence check".into(), Tone::Muted),
+        _ => ("end date not known".into(), Tone::Muted),
     }
 }
 
@@ -107,10 +166,27 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
     // The licence first: with an ended one the pods stay ready and every request is refused.
     if let Some(l) = licence {
         let what = if l.edition == Edition::Trial { "trial" } else { "licence" };
-        let until = l.until.clone().unwrap_or_default();
+        let until = l.until.as_ref().map(|u| format!(" on {u}")).unwrap_or_default();
         match l.days {
-            Some(d) if d < 0 => say(Tone::Danger, format!("The {what} has ended"), format!("It ended on {until}. Its pods can still be ready, but it refuses requests."), "Put in a new licence key."),
-            Some(d) if d <= SOON => say(Tone::Warning, format!("The {what} ends soon"), format!("It ends on {until}, {}. After that it refuses requests.", if d == 0 { "today".into() } else { format!("in {}", face::many(d, "day")) }), "Put in a new licence key before then."),
+            Some(d) if d < 0 => say(
+                Tone::Danger,
+                format!("The {what} has ended"),
+                format!("It ended{until}. Its pods can still be ready, but it refuses requests."),
+                "Put in a new licence key.",
+            ),
+            Some(d) if d <= SOON => say(
+                Tone::Warning,
+                format!("The {what} ends soon"),
+                format!(
+                    "It ends{until} {}. After that it refuses requests.",
+                    if d == 0 {
+                        "today".into()
+                    } else {
+                        format!("in {}", face::many(d, "day"))
+                    }
+                ),
+                "Put in a new licence key before then.",
+            ),
             _ => {}
         }
     }
@@ -359,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_licence_that_ends() {
-        let l = |days: i64| Licence { edition: Edition::Trial, key: false, until: Some("2027-01-10".into()), days: Some(days), to: None };
+        let l = |days: i64| Licence { edition: Edition::Trial, key: false, until: Some("2027-01-10".into()), days: Some(days), expiry: None, to: None };
         assert_eq!(first(&found(1), Edition::Trial, Some(&l(-1)), None), (State::Look, Tone::Danger, "The trial has ended".into()));
         assert_eq!(first(&found(1), Edition::Trial, Some(&l(0)), None).2, "The trial ends soon");
         assert_eq!(first(&found(1), Edition::Trial, Some(&l(15)), None).0, State::Running);
@@ -443,5 +519,24 @@ mod tests {
         // One pod wasn't heard: it may be the leader.
         assert_eq!(first(&found(3), Edition::Enterprise, None, Some(&json!({ "leaders": 0.0, "pods": pods(2) }))).0, State::Running);
         assert_eq!(first(&found(1), Edition::Enterprise, None, Some(&json!({ "open": true }))).2, "It may not ask for a login");
+    }
+
+    #[test]
+    fn expiry_respects_offsets_and_counts() {
+        let at = |s: &str, days: Option<i64>| {
+            licence_at(
+                &json!({"type":"trial","expires_at":s,"days_remaining":days}),
+                0,
+            )
+            .unwrap()
+        };
+        assert_eq!(at("1970-01-01T01:00:00+02:00", None).expiry, Some(-3600));
+        assert_eq!(at("1969-12-31T23:00:00-02:00", None).expiry, Some(3600));
+        assert_eq!(at("1970-01-15", None).days, Some(14));
+        assert_eq!(licence_words(&at("1970-01-15", None)).1, Tone::Warning);
+        assert_eq!(licence_words(&at("1970-01-16", None)).1, Tone::Success);
+        assert_eq!(at("1969-12-31", Some(30)).days, Some(-1));
+        assert_eq!(at("1970-01-30", Some(-1)).until, None);
+        assert_eq!(at("1970-02-31", Some(i64::MAX)).days, None);
     }
 }

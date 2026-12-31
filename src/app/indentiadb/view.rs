@@ -54,10 +54,20 @@ pub(super) fn front(ui: &mut Ui, models: &[Model], multi: bool) -> Option<Id> {
     let modes = words(&[(count(&|m| m.f.mode == Mode::Cluster && m.f.all() > 2), "HA"), (count(&|m| m.f.mode == Mode::Cluster && m.f.all() < 3), "cluster, no HA"), (count(&|m| m.f.mode == Mode::Single), "single")]);
     let asked = models.iter().filter(|m| m.licence.is_some()).count();
     // The licence that ends first.
-    let next = models.iter().filter_map(|m| Some((m.licence.as_ref()?.days?, &m.f.id.name))).min();
+    let next = models
+        .iter()
+        .filter_map(|m| {
+            Some((
+                m.licence.as_ref()?.expiry?,
+                m.licence.as_ref()?.days?,
+                &m.f.id.name,
+            ))
+        })
+        .min();
     let (value, sub, col) = match next {
-        Some((d, name)) if d < 0 => ("Ended".to_string(), name.clone(), DANGER()),
-        Some((d, name)) => (face::many(d, "day"), format!("until {name}'s ends"), if d <= 14 { WARNING() } else { SUCCESS() }),
+        Some((_, d, name)) if d < 0 => ("Ended".to_string(), name.clone(), DANGER()),
+        Some((_, d, name)) => (face::many(d, "day"), format!("until {name}'s ends"), if d <= 14 { WARNING() } else { SUCCESS() }),
+        None if models.iter().filter_map(|m| m.licence.as_ref()).any(|l| l.edition != Edition::Community) => ("Not known".into(), "no confirmed end date".into(), TEXT_SUBTLE()),
         None if asked > 0 => ("No end date".into(), format!("of the {asked} looked inside"), SUCCESS()),
         None => ("-".into(), "look inside one to see".into(), TEXT_SUBTLE()),
     };

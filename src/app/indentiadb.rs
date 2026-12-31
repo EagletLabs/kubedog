@@ -292,7 +292,7 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
     for (name, a) in per_pod {
         let body = |i: usize| a.get(i).map(|x| (x.0, serde_json::from_str::<Value>(&x.1).unwrap_or(Value::Null))).unwrap_or((0, Value::Null));
         let (code, l) = body(0);
-        let licence = (code == 200 && l["type"].is_string()).then(|| serde_json::json!({ "type": l["type"], "edition": l["edition"], "expires_at": l["expires_at"], "days_remaining": l["days_remaining"], "issued_to": l["issued_to"] }));
+        let licence = (code == 200 && judge::licence(&l).is_some()).then(|| serde_json::json!({ "type": l["type"], "edition": l["edition"], "expires_at": l["expires_at"], "days_remaining": l["days_remaining"], "issued_to": l["issued_to"] }));
         let (code, r) = body(1);
         // Only its own two answers count: an older server may not know the address, or ask for a login.
         let ready = match (code, r["status"].as_str()) {
@@ -317,7 +317,7 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
     let sum = |k: &str| Some(all(k)).filter(|v| !v.is_empty()).map(|v| v.iter().sum::<f64>());
     let most = |k: &str| all(k).into_iter().fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))));
     serde_json::json!({
-        "licence": pods.iter().map(|p| p["licence"].clone()).find(|l| !l.is_null()),
+        "licence": pods.iter().map(|p| &p["licence"]).filter(|l| !l.is_null()).min_by_key(|l| judge::licence(l).and_then(|l| l.expiry).unwrap_or(i64::MAX)),
         "queries": sum("queries"), "failed": sum("failed"), "updates": sum("updates"), "lag": most("lag"),
         "green": most("green"), "yellow": most("yellow"), "red": most("red"), "dead": most("dead"),
         "leaders": sum("leader"),
@@ -836,5 +836,28 @@ mod tests {
         let (sheet, _, _) = aifacts::sheet(&facts, &which, false, false, None, 4096);
         assert!(sheet.contains("pod member:"));
         assert!(!sheet.contains("orders-db") && !sheet.contains("private text"));
+    }
+
+    #[test]
+    fn earliest_valid_licence_wins() {
+        let answer = |v: Value| vec![(200, v.to_string())];
+        let d = digest(&[
+            ("bad", answer(json!({"type":"unknown"}))),
+            (
+                "later",
+                answer(json!({"type":"licensed","days_remaining":15})),
+            ),
+            (
+                "ended",
+                answer(json!({"type":"trial","expires_at":"2000-01-02T00:00:00+02:00"})),
+            ),
+        ]);
+        assert_eq!(d["licence"]["type"], "trial");
+        let l = judge::licence(&d["licence"]).unwrap();
+        assert!(l.days.unwrap() < 0);
+        let count = judge::licence(&json!({"type":"trial","days_remaining":-1})).unwrap();
+        assert_eq!(judge::licence_words(&count).1, Tone::Danger);
+        let unknown = judge::licence(&json!({"type":"trial"})).unwrap();
+        assert_ne!(judge::licence_words(&unknown).1, Tone::Success);
     }
 }
