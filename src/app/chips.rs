@@ -473,7 +473,10 @@ impl KubedogApp {
             b.keys_of = keys_id;
         }
         // Keep the box and + in place as filters are added and removed.
-        let reserved = u(if applies { 160.0 } else { 124.0 });
+        // The pods as a honeycomb, one click from their list; only its icon in a narrow window, or when chips need the room.
+        let hive = self.view == View::Resource(Kind::Pods) && self.selected.is_none();
+        let hive_label = ui.available_width() >= u(620.0);
+        let reserved = u(if applies { 160.0 } else { 124.0 }) + if hive { u(if hive_label { 100.0 } else { 40.0 }) } else { 0.0 };
         let width = u(292.0).min((ui.available_width() - reserved - u(44.0)).max(110.0));
         let empty_before = b.text.is_empty();
         let hint = if b.chips.is_empty() { "Filter, or namespace: status: label:…" } else { "More…" };
@@ -512,6 +515,7 @@ impl KubedogApp {
                 if dropdown::row(ui, "Clear all filters", dropdown::End::Plain).0 {b.text.clear();b.chips.clear();b.exclude=false;ui.close();}
             }).response.on_hover_text("Add filter");
         }
+        let to_hive = hive && hive::hive_button(ui, hive_label && b.chips.is_empty()).on_hover_text("Open Pod Hive: these pods as a honeycomb, filled by what they use").clicked();
         // Use the space after the controls, keeping room for the count and link toggle.
         let widths: Vec<f32> = b.chips.iter().map(|c| ui.fonts_mut(|f| f.layout_no_wrap(truncate(&c.text(), 28), FontId::proportional(z(12.5)), TEXT_DEFAULT()).size().x) + u(36.0)).collect();
         let room = ui.available_width() - u(124.0);
@@ -593,6 +597,9 @@ impl KubedogApp {
         b.made = compose(&b.chips, &b.text);
         self.search = b.made.clone();
         self.chip_box = b;
+        if to_hive {
+            self.open_hive(None);
+        }
         (r, !offered.is_empty())
     }
 

@@ -241,6 +241,35 @@ fn hexagon(c: egui::Pos2, r: f32) -> Vec<egui::Pos2> {
         .collect()
 }
 
+/// The button to the Pod Hive: three cells of honeycomb, and its name when there's room.
+pub(super) fn hive_button(ui: &mut Ui, label: bool) -> egui::Response {
+    let text = if label { "Pod Hive" } else { "" };
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.into(), FontId::proportional(z(13.0)), Color32::PLACEHOLDER));
+    let icon = u(18.0);
+    let gap = if label { u(6.0) } else { 0.0 };
+    let size = egui::vec2(u(8.0) * 2.0 + icon + gap + galley.size().x, ui.spacing().interact_size.y);
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Pod Hive"));
+    let hot = resp.hovered() || resp.has_focus();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let col = if hot { TEXT_DEFAULT() } else { TEXT_SUBTLE() };
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(6), if hot { BG_MUTED() } else { BG_CARD() });
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+    let c = egui::pos2(r.left() + u(8.0) + icon / 2.0, r.center().y);
+    let cell = u(4.4);
+    // Cells stand on a corner: side by side they're √3 radii apart, and a row lies 1.5 radii lower.
+    let (dx, dy) = (cell * 3f32.sqrt() / 2.0, cell * 0.75);
+    for (at, full) in [(egui::vec2(-dx, -dy), false), (egui::vec2(dx, -dy), true), (egui::vec2(0.0, dy), false)] {
+        let fill = if full { heat(0.45) } else { Color32::TRANSPARENT };
+        p.add(egui::Shape::convex_polygon(hexagon(c + at, cell - u(0.5)), fill, Stroke::new(1.2, col)));
+    }
+    p.galley(egui::pos2(c.x + icon / 2.0 + gap, r.center().y - galley.size().y / 2.0), galley, col);
+    resp
+}
+
 /// The part of a shape below a height.
 fn below(poly: &[egui::Pos2], y: f32) -> Vec<egui::Pos2> {
     let mut out = vec![];
