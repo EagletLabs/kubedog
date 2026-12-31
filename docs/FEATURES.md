@@ -1013,9 +1013,9 @@ The short version is in the [README](../README.md). This is the whole list.
     with 0 replicas is shown as Switched off. Kubedog follows the controlling ReplicaSet to its Deployment when
     it can read that parent. Otherwise the ReplicaSet stays separate and missing Deployment pods are unconfirmed. Permission belongs to one workload and
     a replacement with the same name needs its own permission. Before asking a pod, Kubedog checks its UID,
-    API port and controlling workload through Kubernetes. If those reads fail, it skips the pod.
+    API port, restarts and controlling workload through Kubernetes. If those reads fail, it skips the pod.
     Reconnecting, stopping access, switching IndentiaDB Off or changing the pods or their API ports clears readings
-    and charts. A request that is under way then stops: its port forward ends and no further address is asked.
+    and charts. So does a restart, or a pod that can't be asked any more (it keeps stopping, or is being deleted). A request that is under way then stops: its port forward ends and no further address is asked.
   - **Edition:** what the server says of itself, once you let Kubedog look inside; until then the name of its image
     (`indentiadb` is the Community Edition, `indentiagraph` is Enterprise), and the page says which of the two it is.
   - **Mode:** single node, HA with its number of nodes, or a cluster too small for HA. The server decides that by

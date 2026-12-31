@@ -38,6 +38,10 @@ struct Pod {
     uid: String,
     owner: Option<Value>,
     api: Api,
+    /// The run of its server: another one after a restart. The count is in `p`.
+    run: Option<String>,
+    /// It's being deleted.
+    leaving: bool,
     /// What the scheduler says when no node takes it.
     note: String,
     /// When its database last stopped (seconds), when it was started again after that.
@@ -238,6 +242,10 @@ fn pod_of(p: &Value, c: &Value) -> Pod {
         uid: p["metadata"]["uid"].as_str().unwrap_or_default().into(),
         owner: controller(&p["metadata"]).cloned(),
         api: Api::new(c),
+        run: status
+            .and_then(|s| s["containerID"].as_str())
+            .map(String::from),
+        leaving: !p["metadata"]["deletionTimestamp"].is_null(),
         p: redis::pod_of(p, c, redis::Role::Server),
         note,
         stopped,
@@ -438,16 +446,34 @@ fn digest(per_pod: &[(&str, Answers)]) -> Value {
     })
 }
 
-/// The pods that can be asked: the ready ones, and the ones that run and say they aren't ready.
+impl Pod {
+    /// A ready one, or one that runs and says it isn't ready.
+    fn askable(&self) -> bool {
+        !self.uid.is_empty()
+            && !self.leaving
+            && self.api.http.is_some()
+            && (self.p.ready || self.p.state == "Not ready")
+    }
+
+    /// Whether what one of them said still holds for the other: the same run of the same server, at the same address,
+    /// that can still be asked (or still can't).
+    fn same_target(&self, o: &Pod) -> bool {
+        self.uid == o.uid
+            && self.p.name == o.p.name
+            && self.owner == o.owner
+            && self.api == o.api
+            && self.p.container == o.p.container
+            && self.run == o.run
+            && self.p.restarts == o.p.restarts
+            && self.askable() == o.askable()
+    }
+}
+
+/// The pods that can be asked.
 fn askable(f: &Found) -> Vec<&Pod> {
     f.pods
         .iter()
-        .filter(|p| {
-            !f.id.uid.is_empty()
-                && !p.uid.is_empty()
-                && p.api.http.is_some()
-                && (p.p.ready || p.p.state == "Not ready")
-        })
+        .filter(|p| !f.id.uid.is_empty() && p.askable())
         .collect()
 }
 
@@ -460,11 +486,9 @@ fn check_target(
     let changed = "The pod or its controller changed. Refresh the list.";
     let current = read("pods", &pod.p.name)?;
     let meta = &current["metadata"];
-    if pod.uid.is_empty()
-        || meta["uid"] != pod.uid
-        || !meta["deletionTimestamp"].is_null()
-        || controller(meta) != pod.owner.as_ref()
-        || server(&current).map(Api::new).as_ref() != Some(&pod.api)
+    if !server(&current)
+        .map(|c| pod_of(&current, c))
+        .is_some_and(|now| now.askable() && now.same_target(pod))
     {
         return Err(changed.into());
     }
@@ -659,9 +683,7 @@ struct Reading {
 fn same_targets(a: &Found, b: &Found) -> bool {
     a.id == b.id
         && a.pods.len() == b.pods.len()
-        && a.pods.iter().zip(&b.pods).all(|(p, q)| {
-            p.uid == q.uid && p.p.name == q.p.name && p.api == q.api && p.owner == q.owner
-        })
+        && a.pods.iter().zip(&b.pods).all(|(p, q)| p.same_target(q))
 }
 
 pub(super) struct Cache {
@@ -1136,7 +1158,7 @@ impl KubedogApp {
             return;
         }
         // The front page: every instance the person allowed, a few at a time and not too often.
-        for f in self
+        let mut list: Vec<_> = self
             .idb_shown()
             .into_iter()
             .filter(|f| {
@@ -1144,9 +1166,12 @@ impl KubedogApp {
                     && !askable(f).is_empty()
                     && self.login_allowed(&Self::idb_key(&f.id))
             })
-            .take(FRONT_MAX)
-            .collect::<Vec<_>>()
-        {
+            .collect();
+        // Nobody asks the ones past the limit again here, so what they said on their own page would grow old.
+        for f in list.split_off(list.len().min(FRONT_MAX)) {
+            self.idb_revoke(&Self::idb_key(&f.id));
+        }
+        for f in list {
             let busy = self
                 .idb_cache
                 .borrow()
@@ -1844,6 +1869,149 @@ mod tests {
         a.active.push("web".into());
         a.switch_layout();
         assert!(a.power_off("indentiadb") && ticket.upgrade().is_none());
+    }
+
+    /// The status of the server's container in the sample pod.
+    fn status(id: &str, restarts: i64, state: Value) -> Value {
+        json!([{ "name": "db", "containerID": id, "restartCount": restarts, "ready": state["running"].is_object(), "state": state }])
+    }
+
+    #[test]
+    fn a_restart_or_a_pod_that_cannot_be_asked_drops_what_it_said() {
+        let up = || json!({ "running": {} });
+        let ready = |p: &mut Value, on: &str| p["status"]["conditions"][0]["status"] = json!(on);
+        let mut start = db("db-0", "StatefulSet", "db");
+        start["status"]["containerStatuses"] = status("one", 0, up());
+        let mut crash = start.clone();
+        crash["status"]["containerStatuses"] = status(
+            "one",
+            5,
+            json!({ "waiting": { "reason": "CrashLoopBackOff" } }),
+        );
+        ready(&mut crash, "False");
+        // The same container and count: only that it can't be asked any more.
+        let mut waits = start.clone();
+        waits["status"]["containerStatuses"] = status(
+            "one",
+            0,
+            json!({ "waiting": { "reason": "ContainerCreating" } }),
+        );
+        ready(&mut waits, "False");
+        let mut count = start.clone();
+        count["status"]["containerStatuses"] = status("one", 1, up());
+        let mut container = start.clone();
+        container["status"]["containerStatuses"] = status("two", 0, up());
+        let mut leaves = start.clone();
+        leaves["metadata"]["deletionTimestamp"] = json!("2027-01-01T00:00:00Z");
+        for (what, next, asks) in [
+            ("crash loop", crash, false),
+            ("not askable", waits, false),
+            ("restart count", count, true),
+            ("container", container, true),
+            ("being deleted", leaves, false),
+        ] {
+            let (mut a, key) = allowed(vec![start.clone()]);
+            let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+            let said = Ok(json!({ "licence": { "type": "trial", "days_remaining": -1 }, "open": true, "pods": [{ "name": "db-0", "ready": true, "metrics": 200 }] }).to_string());
+            a.idb_answer("c", &key, &ticket, &said);
+            assert!(a.idb_model(a.idbs("c")[0].clone()).licence.is_some());
+            let late = a.idb_begin("c", &key, true, 0).unwrap();
+            let list = a
+                .lists
+                .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+                .unwrap();
+            list.items[0] = next;
+            list.gen += 1;
+            a.idb_revalidate("c");
+            assert!(late.upgrade().is_none(), "{what}: the request ends");
+            a.idb_answer("c", &key, &late, &said);
+            let f = a.idbs("c")[0].clone();
+            assert_eq!(!askable(&f).is_empty(), asks, "{what}");
+            let m = a.idb_model(f);
+            assert!(
+                m.allowed && m.data.is_none() && m.licence.is_none() && m.rates.is_empty(),
+                "{what}"
+            );
+            assert!(
+                !m.found
+                    .iter()
+                    .any(|x| x.title.contains("trial") || x.title.contains("login")),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pod_that_stays_the_same_keeps_what_it_said() {
+        let mut p = db("db-0", "StatefulSet", "db");
+        p["status"]["containerStatuses"] = status("one", 2, json!({ "running": {} }));
+        let (mut a, key) = allowed(vec![p]);
+        let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+        a.idb_answer("c", &key, &ticket, &Ok("{}".into()));
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        // Running but not ready: it is still asked, and says why.
+        list.items[0]["status"]["conditions"][0]["status"] = json!("False");
+        list.items[0]["metadata"]["resourceVersion"] = json!("2");
+        list.gen += 1;
+        assert_eq!(askable(&a.idbs("c")[0]).len(), 1);
+        assert!(answer_data(&a).is_some());
+    }
+
+    #[test]
+    fn a_restart_since_the_list_is_seen_before_asking() {
+        let mut p = db("db-0", "StatefulSet", "db");
+        p["status"]["containerStatuses"] = status("one", 0, json!({ "running": {} }));
+        let f = &find("c", std::slice::from_ref(&p), &[])[0];
+        let check = |pod: &Value| {
+            check_target(&f.id, &f.pods[0], |kind, _| {
+                Ok(if kind == "pods" {
+                    pod.clone()
+                } else {
+                    json!({ "metadata": { "uid": "db" } })
+                })
+            })
+        };
+        assert!(check(&p).is_ok());
+        for (id, n) in [("two", 0), ("one", 1)] {
+            let mut now = p.clone();
+            now["status"]["containerStatuses"] = status(id, n, json!({ "running": {} }));
+            assert!(check(&now).is_err());
+        }
+        let mut now = p.clone();
+        now["status"]["conditions"][0]["status"] = json!("False");
+        assert!(check(&now).is_ok(), "not ready is asked too");
+        now["status"]["containerStatuses"] = status(
+            "one",
+            0,
+            json!({ "waiting": { "reason": "CrashLoopBackOff" } }),
+        );
+        assert!(check(&now).is_err());
+    }
+
+    #[test]
+    fn the_front_page_keeps_no_answer_it_does_not_renew() {
+        let pods: Vec<Value> = (0..FRONT_MAX + 1)
+            .map(|i| db(&format!("db{i:02}-0"), "StatefulSet", &format!("db{i:02}")))
+            .collect();
+        let (mut a, _) = allowed(pods);
+        a.kubectl.bin = None;
+        a.connected = true;
+        let keys: Vec<String> = a
+            .idbs("c")
+            .iter()
+            .map(|f| KubedogApp::idb_key(&f.id))
+            .collect();
+        a.prefs.logins = keys.clone();
+        for key in [&keys[0], &keys[FRONT_MAX]] {
+            let ticket = a.idb_begin("c", key, true, 0).unwrap();
+            a.idb_answer("c", key, &ticket, &Ok("{}".into()));
+        }
+        a.refresh_idb(false);
+        let data = |i: usize| a.idb_model(a.idbs("c")[i].clone()).data.clone();
+        assert!(data(0).is_some() && data(FRONT_MAX).is_none());
     }
 
     #[cfg(unix)]
