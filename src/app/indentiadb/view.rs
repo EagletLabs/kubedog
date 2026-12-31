@@ -184,9 +184,7 @@ pub(super) fn body(ui: &mut Ui, m: &Model, acts: &mut Acts) {
         |ui| {
             reached(ui, m, acts);
             ui.add_space(14.0);
-            if !m.f.membership_unknown {
-                check_list(ui, &checks);
-            }
+            check_list(ui, &checks);
         },
         |ui| {
             running(ui, m);
@@ -214,7 +212,7 @@ fn hero(ui: &mut Ui, m: &Model) {
 /// How busy it is; only where its metrics are open.
 fn load(ui: &mut Ui, m: &Model) {
     let Some(d) = m.data.as_ref() else { return };
-    dash::section(ui, "Load", "all its pods together");
+    dash::section(ui, "Load", if m.f.membership_unknown { "the pods that are known, together" } else { "all its pods together" });
     if d["open"] != true {
         let t = if d["closed"] == true { "Its metrics ask for an administrator's login, which Kubedog doesn't use. A Prometheus that may read them shows how busy it is." } else { "Its metrics weren't given." };
         ui.label(RichText::new(t).size(z(13.0)).color(TEXT_SUBTLE()));
@@ -360,15 +358,21 @@ fn setup(ui: &mut Ui, m: &Model) {
 fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
     pg::panel(ui, "How it's reached", "the services that pick its pods");
     if m.f.membership_unknown {
-        ui.label("The pods behind this Deployment are not known.");
-        return;
+        ui.label(
+            RichText::new("Not all pods behind this Deployment are known.")
+                .size(z(13.0))
+                .color(TEXT_MUTED()),
+        );
+        if m.f.pods.is_empty() {
+            return;
+        }
     }
     let Some(list) = &m.services else {
         ui.label(RichText::new(if m.refused { "Not known: your account may not read services." } else { "Reading services…" }).size(z(13.0)).color(TEXT_PLACEHOLDER()));
         return;
     };
     if list.is_empty() {
-        ui.label(RichText::new(if m.f.pods.is_empty() { "It has no pods to reach." } else { "No service sends it traffic." }).size(z(13.0)).color(TEXT_MUTED()));
+        ui.label(RichText::new(if m.f.pods.is_empty() { "It has no pods to reach." } else if m.f.membership_unknown { "No service sends traffic to the pods that are known." } else { "No service sends it traffic." }).size(z(13.0)).color(TEXT_MUTED()));
     }
     for (s, doors) in list.iter().zip(&m.doors).take(6) {
         let t = ui.add(egui::Label::new(RichText::new(format!("Service {}", s.name)).size(z(12.0)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);

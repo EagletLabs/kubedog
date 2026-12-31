@@ -789,25 +789,36 @@ impl KubedogApp {
             }
         }
         let mut groups = find(ctx, &pods.items, &owners);
-        let sets = self
-            .readable_list(ctx, Kind::ReplicaSets)
-            .filter(|l| l.error.is_none());
-        // A missing parent during a rollout is also inconclusive. Never infer it from a name.
-        let standalone: HashSet<_> = owners
+        // A missing parent during a rollout is also inconclusive. Never infer it from a name. A ReplicaSet that is
+        // read has said whose it is: a Deployment's pods are with it already, another owner's or its own aren't.
+        let read: HashSet<_> = owners
             .iter()
-            .filter(|(kind, w)| *kind == "ReplicaSet" && controller(&w["metadata"]).is_none())
+            .filter(|(kind, w)| {
+                *kind == "ReplicaSet"
+                    && controller(&w["metadata"]).is_none_or(|o| o["kind"] != "Deployment")
+            })
             .filter_map(|(_, w)| w["metadata"]["uid"].as_str())
             .collect();
-        let unresolved: HashSet<_> = groups
+        let unresolved: Vec<(String, Value)> = groups
             .iter()
-            .filter(|f| f.id.kind == "ReplicaSet" && !f.pods.is_empty())
-            .filter(|f| !standalone.contains(f.id.uid.as_str()))
-            .map(|f| f.id.ns.clone())
+            .filter(|f| f.id.kind == "ReplicaSet" && !read.contains(f.id.uid.as_str()))
+            .flat_map(|f| f.pods.iter().map(|p| (f.id.ns.clone(), p.p.labels.clone())))
+            .collect();
+        let selectors: HashMap<_, _> = owners
+            .iter()
+            .filter(|(kind, _)| *kind == "Deployment")
+            .filter_map(|(_, w)| Some((w["metadata"]["uid"].as_str()?, &w["spec"]["selector"])))
             .collect();
         for f in &mut groups {
+            // Kubernetes gives a Deployment no pod that its selector doesn't match.
+            let maybe = |labels: &Value| {
+                selectors
+                    .get(f.id.uid.as_str())
+                    .is_none_or(|s| podnet::selector_matches(s, labels))
+            };
             f.membership_unknown = f.id.kind == "Deployment"
                 && f.all() > f.pods.len()
-                && (sets.is_none() || unresolved.contains(&f.id.ns));
+                && unresolved.iter().any(|(ns, labels)| *ns == f.id.ns && maybe(labels));
         }
         groups
     }
@@ -872,10 +883,23 @@ impl KubedogApp {
                     "IndentiaDB Deployment {} in {}: pod membership not known",
                     m.f.id.name, m.f.id.ns
                 ));
-                continue;
             }
             let edition = m.edition.map(|e| format!(" ({})", e.word())).unwrap_or_default();
-            out.push(format!("IndentiaDB {}{edition} in {}: {}, {} of {} pods ready{}", m.f.id.name, m.f.id.ns, m.verdict.state.word(), m.f.up(), m.f.all(), m.f.mode.words(m.f.all()).map(|w| format!(", {w}")).unwrap_or_default()));
+            // Without all its pods there is no count to give, only what the known ones show.
+            if !m.f.membership_unknown {
+                out.push(format!(
+                    "IndentiaDB {}{edition} in {}: {}, {} of {} pods ready{}",
+                    m.f.id.name,
+                    m.f.id.ns,
+                    m.verdict.state.word(),
+                    m.f.up(),
+                    m.f.all(),
+                    m.f.mode
+                        .words(m.f.all())
+                        .map(|w| format!(", {w}"))
+                        .unwrap_or_default()
+                ));
+            }
             out.extend(m.found.iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).map(|c| format!("IndentiaDB {}: {}", m.f.id.name, c.title)));
         }
         out
@@ -2012,6 +2036,199 @@ mod tests {
         a.refresh_idb(false);
         let data = |i: usize| a.idb_model(a.idbs("c")[i].clone()).data.clone();
         assert!(data(0).is_some() && data(FRONT_MAX).is_none());
+    }
+
+    fn put(a: &mut KubedogApp, kind: Kind, items: Vec<Value>) {
+        a.lists.insert(
+            KubedogApp::list_key("c", kind),
+            ListState {
+                items,
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Deployment "db" of `want` pods with one that is verified, and a pod of a ReplicaSet that isn't read, with `labels`.
+    fn half_known(want: u64, labels: Value) -> (KubedogApp, String) {
+        let mut member = db("db-1-a", "ReplicaSet", "db-1");
+        member["metadata"]["labels"] = json!({ "app": "db", "pod-template-hash": "1" });
+        let mut other = db("x-2-a", "ReplicaSet", "x-2");
+        other["metadata"]["labels"] = labels;
+        let mut a = sample(vec![member, other]);
+        a.screenshot = None;
+        put(
+            &mut a,
+            Kind::ReplicaSets,
+            vec![
+                json!({ "metadata": { "name": "db-1", "namespace": "shop", "uid": "db-1", "ownerReferences": [{ "kind": "Deployment", "name": "db", "uid": "dep", "controller": true, "apiVersion": "apps/v1" }] } }),
+            ],
+        );
+        put(
+            &mut a,
+            Kind::Deployments,
+            vec![
+                json!({ "metadata": { "name": "db", "namespace": "shop", "uid": "dep" }, "spec": { "replicas": want, "selector": { "matchLabels": { "app": "db" } }, "template": db("x", "Deployment", "db") } }),
+            ],
+        );
+        let key = KubedogApp::idb_key(&deployment(&a).id);
+        a.prefs.logins.push(key.clone());
+        (a, key)
+    }
+
+    fn deployment(a: &KubedogApp) -> Arc<Found> {
+        a.idbs("c")
+            .iter()
+            .find(|f| f.id.kind == "Deployment")
+            .unwrap()
+            .clone()
+    }
+
+    fn titles(m: &Model) -> Vec<&str> {
+        m.found.iter().map(|f| f.title.as_str()).collect()
+    }
+
+    #[test]
+    fn an_unrelated_replica_set_raises_no_doubt() {
+        let (a, _) = half_known(2, json!({ "app": "other" }));
+        let m = a.idb_model(deployment(&a));
+        assert!(!m.f.membership_unknown);
+        assert_eq!(m.verdict.state, judge::State::Partly);
+        assert!(titles(&m).contains(&"1 of 2 pods ready"));
+        // One that is read and belongs to something else (a Rollout) can't be the Deployment's, whatever its labels.
+        let (mut a, _) = half_known(2, json!({ "app": "db" }));
+        assert!(
+            deployment(&a).membership_unknown,
+            "it may be one of its own"
+        );
+        let mut sets = a.lists[&KubedogApp::list_key("c", Kind::ReplicaSets)]
+            .items
+            .clone();
+        sets.push(json!({ "metadata": { "name": "x-2", "namespace": "shop", "uid": "x-2", "ownerReferences": [{ "kind": "Rollout", "name": "x", "uid": "r", "controller": true, "apiVersion": "argoproj.io/v1alpha1" }] } }));
+        put(&mut a, Kind::ReplicaSets, sets);
+        assert!(!deployment(&a).membership_unknown);
+        // Nor can one in another namespace.
+        let (mut a, _) = half_known(2, json!({ "app": "db" }));
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        list.items[1]["metadata"]["namespace"] = json!("elsewhere");
+        list.gen += 1;
+        assert!(!deployment(&a).membership_unknown);
+    }
+
+    #[test]
+    fn unread_replica_sets_without_a_likely_pod_raise_no_doubt() {
+        for error in [None, Some("Forbidden".to_string())] {
+            let (mut a, _) = half_known(1, json!({ "app": "other" }));
+            a.lists
+                .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+                .unwrap()
+                .items
+                .remove(0);
+            a.lists.insert(
+                KubedogApp::list_key("c", Kind::ReplicaSets),
+                ListState {
+                    fetched: error.as_ref().map(|_| Instant::now()),
+                    error,
+                    ..Default::default()
+                },
+            );
+            let m = a.idb_model(deployment(&a));
+            assert_eq!(m.verdict.headline, "It has no pods");
+        }
+    }
+
+    #[test]
+    fn doubt_about_members_keeps_what_is_confirmed() {
+        let (mut a, key) = half_known(2, json!({ "app": "db" }));
+        put(
+            &mut a,
+            Kind::Services,
+            vec![
+                json!({ "metadata": { "namespace": "shop", "name": "db" }, "spec": { "type": "LoadBalancer", "selector": { "app": "db" }, "ports": [{ "port": 7001 }] } }),
+            ],
+        );
+        let m = a.idb_model(deployment(&a));
+        assert!(m.f.membership_unknown && !titles(&m).contains(&"1 of 2 pods ready"));
+        let ticket = a.idb_begin("c", &key, true, 0).unwrap();
+        let said = json!({ "licence": { "type": "trial", "days_remaining": -1 }, "open": true, "pods": [{ "name": "db-1-a", "ready": false, "disk_full": true, "metrics": 200 }] });
+        a.idb_answer("c", &key, &ticket, &Ok(said.to_string()));
+        let m = a.idb_model(deployment(&a));
+        let all = titles(&m);
+        for t in [
+            "The trial has ended",
+            "Its disk is full",
+            "db-1-a says it isn't ready",
+            "Reachable from outside, maybe without a login",
+            judge::MEMBERS,
+        ] {
+            assert!(all.contains(&t), "{t} in {all:?}");
+        }
+        assert_eq!(
+            (m.verdict.state, m.verdict.tone, m.verdict.headline.as_str()),
+            (judge::State::Look, Tone::Danger, "The trial has ended")
+        );
+        // For AI too: what is confirmed, and that the rest isn't known. No count of ready pods.
+        a.ns_filter = None;
+        let facts = a.idb_facts(&["c".to_string()]);
+        let of = |t: &str| facts.iter().any(|f| f.contains(t));
+        assert!(
+            of("Deployment db in shop: pod membership not known")
+                && of("IndentiaDB db: The trial has ended")
+                && of("IndentiaDB db: Its disk is full"),
+            "{facts:?}"
+        );
+        assert!(
+            !of("IndentiaDB db (Trial) in shop: To look at, 1 of 2"),
+            "{facts:?}"
+        );
+    }
+
+    #[test]
+    fn doubt_about_members_says_nothing_of_the_whole() {
+        let (mut a, _) = half_known(3, json!({ "app": "db" }));
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        list.items[0]["status"]["conditions"][0]["status"] = json!("False");
+        list.items[0]["status"]["containerStatuses"] = status(
+            "one",
+            5,
+            json!({ "waiting": { "reason": "CrashLoopBackOff" } }),
+        );
+        list.gen += 1;
+        let m = a.idb_model(deployment(&a));
+        let all = titles(&m);
+        assert!(
+            all.contains(&"It keeps stopping") && !all.contains(&"No pod is ready"),
+            "{all:?}"
+        );
+        assert_eq!(
+            (m.verdict.state, m.verdict.headline.as_str()),
+            (judge::State::Look, "It keeps stopping"),
+            "the other pods may be fine"
+        );
+        // Only waiting: the others may run already.
+        let list = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        list.items[0]["status"]["containerStatuses"] = status(
+            "one",
+            0,
+            json!({ "waiting": { "reason": "ContainerCreating" } }),
+        );
+        list.items[0]["spec"]["volumes"] =
+            json!([{ "name": "d", "persistentVolumeClaim": { "claimName": "d" } }]);
+        list.items[0]["spec"]["containers"][0]["volumeMounts"] = json!([{ "name": "d" }]);
+        list.gen += 1;
+        assert_eq!(
+            a.idb_model(deployment(&a)).verdict.state,
+            judge::State::Unknown
+        );
     }
 
     #[cfg(unix)]

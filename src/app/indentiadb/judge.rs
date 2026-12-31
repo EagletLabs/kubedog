@@ -151,6 +151,9 @@ const SOON: i64 = 14;
 
 // ---------- the rules ----------
 
+/// Said when some of a Deployment's pods may not be known.
+pub(super) const MEMBERS: &str = "Pod membership not known";
+
 /// One thing worth saying about an instance: what it is, why, and what to do about it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Finding {
@@ -177,8 +180,14 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
     let mut say = |tone: Tone, title: String, why: String, todo: &str| out.push(Finding { tone, title, why, todo: todo.into() });
     let (up, all) = (f.up(), f.all());
     let stuck = |words: &[&str]| f.pods.iter().filter(|p| words.contains(&p.p.state.as_str())).count();
-    if f.membership_unknown || (all == 0 && f.pods.is_empty()) {
+    if all == 0 && f.pods.is_empty() {
         return out;
+    }
+    // What holds for the pods that are known is said; what needs all of them (how many are ready, that there are
+    // none) isn't.
+    let whole = !f.membership_unknown;
+    if !whole {
+        say(Tone::Muted, MEMBERS.into(), "Some pods may belong to this Deployment, but Kubedog couldn't verify their ReplicaSet. What is said here is only of the pods that are known.".into(), "");
     }
     // The licence first: with an ended one the pods stay ready and every request is refused.
     if let Some(l) = licence {
@@ -247,7 +256,7 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         let community = if edition == Some(Edition::Community) { " The Community Edition refuses to start with settings that need Enterprise, and names them." } else { "" };
         say(Tone::Danger, "It keeps stopping".into(), format!("{} can't stay up.{community}", face::many(n as i64, "pod")), "Read the last lines of its log: it says there why it stopped.");
     }
-    if f.pods.is_empty() {
+    if whole && f.pods.is_empty() {
         say(Tone::Danger, "It has no pods".into(), format!("Its workload asks for {all}, and none was made."), "See the events of its StatefulSet or Deployment.");
     }
     // What the ones that run say themselves.
@@ -255,10 +264,10 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         let why = reason_words(d);
         say(Tone::Danger, format!("{} says it isn't ready", d["name"].as_str().unwrap_or("A pod")), if why.is_empty() { "It gives no reason.".into() } else { format!("Its reason: {why}.") }, "Its log tells more.");
     }
-    if up == 0 && !f.pods.is_empty() {
+    if whole && up == 0 && !f.pods.is_empty() {
         let running = stuck(&["Not ready"]) > 0;
         say(Tone::Danger, "No pod is ready".into(), if running { "It runs, but doesn't pass its readiness check. Loading a large index can take a while." } else { "Nothing can reach it." }.into(), "Open a pod for its events and its log.");
-    } else if up < all && up > 0 {
+    } else if whole && up < all && up > 0 {
         say(Tone::Warning, format!("{up} of {all} pods ready"), "The others aren't ready, or aren't there.".into(), "Open the ones that aren't to see their events and their log.");
     }
     // Restarts: a recent one is news, many old ones only a remark.
@@ -385,13 +394,26 @@ pub(super) fn verdict(f: &Found, found: &[Finding]) -> Verdict {
     let (up, all) = (f.up(), f.all());
     let make = |state, tone, headline: String, why: String, todo: String| Verdict { state, tone, headline, why, todo };
     if f.membership_unknown {
-        return make(
-            State::Unknown,
-            Tone::Muted,
-            "Pod membership not known".into(),
-            "Kubedog could not verify the ReplicaSets of this Deployment.".into(),
-            String::new(),
-        );
+        // The pods that aren't known may be fine: what is confirmed is worth a look, not proof that it's down.
+        return match found
+            .first()
+            .filter(|x| matches!(x.tone, Tone::Danger | Tone::Warning))
+        {
+            Some(w) => make(
+                State::Look,
+                w.tone,
+                w.title.clone(),
+                w.why.clone(),
+                w.todo.clone(),
+            ),
+            None => make(
+                State::Unknown,
+                Tone::Muted,
+                MEMBERS.into(),
+                "Kubedog could not verify the ReplicaSets of this Deployment.".into(),
+                String::new(),
+            ),
+        };
     }
     if all == 0 && f.pods.is_empty() {
         return make(State::Off, Tone::Muted, "Switched off: 0 replicas".into(), "Its workload asks for no pods.".into(), String::new());
