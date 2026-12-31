@@ -58,6 +58,12 @@ pub(super) fn field_width(ui: &Ui, field: &egui::Response) -> f32 {
     (field.rect.width() - Frame::popup(ui.style()).total_margin().sum().x).max(u(224.0))
 }
 
+/// Floating lists use an Area, so egui's popup checks miss them.
+pub(super) fn list_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("dropdown-pass")))
+        == Some(ctx.cumulative_pass_nr())
+}
+
 pub(super) fn list(
     ui: &mut Ui,
     field: &egui::Response,
@@ -65,6 +71,8 @@ pub(super) fn list(
     title: &str,
     contents: impl FnOnce(&mut Ui),
 ) -> egui::Rect {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("dropdown-pass"), pass));
     let pos = field.rect.left_bottom() + egui::vec2(0.0, ui.spacing().menu_spacing);
     egui::Area::new(field.id.with(id))
         .order(egui::Order::Foreground)
