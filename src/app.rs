@@ -813,7 +813,7 @@ pub struct KubedogApp {
     pulsar_seen: std::cell::Cell<(u64, bool)>,
     vllm_seen: std::cell::Cell<(u64, bool)>,
     redis_seen: std::cell::Cell<(u64, bool)>,
-    idb_seen: std::cell::Cell<(u64, bool)>,
+    idb_cache: std::cell::RefCell<HashMap<String, indentiadb::Cache>>,
     /// What's being typed in a cluster's namespaces box (context -> text).
     ns_edit: HashMap<String, String>,
     /// The column picker was asked for from the menu.
@@ -1009,7 +1009,7 @@ impl KubedogApp {
             pulsar_seen: std::cell::Cell::new((0, false)),
             vllm_seen: std::cell::Cell::new((0, false)),
             redis_seen: std::cell::Cell::new((0, false)),
-            idb_seen: std::cell::Cell::new((0, false)),
+            idb_cache: Default::default(),
             open_columns: false,
             system_light: false,
             shot_mouse: None,

@@ -42,7 +42,7 @@ fn version(m: &Model) -> Option<String> {
 }
 
 /// Summary tiles and a card for every instance. Returns the one clicked.
-pub(super) fn front(ui: &mut Ui, models: &[Model], multi: bool) -> Option<Id> {
+pub(super) fn front(ui: &mut Ui, models: &[Arc<Model>], multi: bool) -> Option<Id> {
     let count = |f: &dyn Fn(&Model) -> bool| models.iter().filter(|m| f(m)).count();
     let words = |l: &[(usize, &str)]| l.iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(" · ");
     let state = |s: State| count(&|m| m.verdict.state == s);

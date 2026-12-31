@@ -9,6 +9,7 @@
 use super::pg::PgId;
 use super::redis::{self, judge::Svc};
 use super::*;
+use std::sync::Arc;
 
 mod config;
 mod end;
@@ -479,8 +480,66 @@ struct Model {
     refused: bool,
 }
 
+// Include the fetch time as well as the generation: a reopened list starts counting again.
+type Stamp = Option<(u64, Option<Instant>, bool)>;
+
+#[derive(PartialEq)]
+struct ModelStamp {
+    inputs: [Stamp; 2],
+    answer: Option<Instant>,
+    allowed: bool,
+    now: i64,
+}
+
+pub(super) struct Cache {
+    inputs: [Stamp; 4],
+    instances: Arc<Vec<Arc<Found>>>,
+    models: HashMap<Id, (ModelStamp, Arc<Model>)>,
+}
+
 impl KubedogApp {
-    fn idbs(&self, ctx: &str) -> Vec<Found> {
+    fn idb_stamp(&self, ctx: &str, kind: Kind) -> Stamp {
+        self.lists
+            .get(&Self::list_key(ctx, kind))
+            .map(|l| (l.gen, l.fetched, l.error.is_some()))
+    }
+
+    fn idbs(&self, ctx: &str) -> Arc<Vec<Arc<Found>>> {
+        let inputs = [
+            Kind::Pods,
+            Kind::StatefulSets,
+            Kind::Deployments,
+            Kind::ReplicaSets,
+        ]
+        .map(|k| self.idb_stamp(ctx, k));
+        if let Some(cache) = self
+            .idb_cache
+            .borrow()
+            .get(ctx)
+            .filter(|c| c.inputs == inputs)
+        {
+            return cache.instances.clone();
+        }
+        let instances = Arc::new(
+            self.discover_idbs(ctx)
+                .into_iter()
+                .map(Arc::new)
+                .collect::<Vec<_>>(),
+        );
+        let mut caches = self.idb_cache.borrow_mut();
+        caches.retain(|c, _| self.active.contains(c));
+        caches.insert(
+            ctx.into(),
+            Cache {
+                inputs,
+                instances: instances.clone(),
+                models: HashMap::new(),
+            },
+        );
+        instances
+    }
+
+    fn discover_idbs(&self, ctx: &str) -> Vec<Found> {
         // Workloads often come in before the pods: without the pods, each would seem to have none.
         let Some(pods) = self.lists.get(&Self::list_key(ctx, Kind::Pods)).filter(|l| l.fetched.is_some()) else { return vec![] };
         let mut owners = vec![];
@@ -500,14 +559,7 @@ impl KubedogApp {
 
     /// Whether the open clusters have an IndentiaDB among their pods.
     pub(super) fn has_idb(&self) -> bool {
-        let gen: u64 = self.active.iter().map(|c| self.lists.get(&Self::list_key(c, Kind::Pods)).map(|l| l.gen).unwrap_or(0)).sum::<u64>() + 1;
-        let (at, yes) = self.idb_seen.get();
-        if at == gen {
-            return yes;
-        }
-        let yes = self.active.iter().any(|c| self.lists.get(&Self::list_key(c, Kind::Pods)).map(|l| l.items.iter().any(|p| server(p).is_some() && !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed")))).unwrap_or(false));
-        self.idb_seen.set((gen, yes));
-        yes
+        self.active.iter().any(|c| !self.idbs(c).is_empty())
     }
 
     fn idb_key(id: &Id) -> String {
@@ -519,24 +571,24 @@ impl KubedogApp {
 
     pub(super) fn idb_picture(&self, ctx: &str, ns: &str, name: &str) -> Option<Id> {
         self.idbs(ctx)
-            .into_iter()
+            .iter()
             .find(|f| f.id.ns == ns && f.id.name == name)
-            .map(|f| f.id)
+            .map(|f| f.id.clone())
     }
 
-    fn idb_found(&self, id: &Id) -> Option<Found> {
-        self.idbs(&id.ctx).into_iter().find(|f| f.id == *id)
+    fn idb_found(&self, id: &Id) -> Option<Arc<Found>> {
+        self.idbs(&id.ctx).iter().find(|f| f.id == *id).cloned()
     }
 
     /// The instances the page shows (the open clusters, the namespaces and the search).
-    fn idb_shown(&self) -> Vec<Found> {
+    fn idb_shown(&self) -> Vec<Arc<Found>> {
         let search = self.search_words();
         let mut out = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
-            out.extend(self.idbs(c).into_iter().filter(|f| {
+            out.extend(self.idbs(c).iter().filter(|f| {
                 let edition = judge::edition_of(&f.image).map(|e| e.word().to_lowercase()).unwrap_or_default();
                 self.ns_ok(&f.id.ns) && (search.is_empty() || f.id.name.contains(&search) || f.id.ns.contains(&search) || edition.contains(&search))
-            }));
+            }).cloned());
         }
         out
     }
@@ -545,7 +597,7 @@ impl KubedogApp {
     /// Kubedog's own words. Not who a licence is for, and nothing of what is stored.
     pub(super) fn idb_facts(&self, shown: &[String]) -> Vec<String> {
         let mut out = vec![];
-        for f in shown.iter().flat_map(|c| self.idbs(c)) {
+        for f in shown.iter().flat_map(|c| self.idbs(c).as_ref().clone()) {
             if !self.ns_ok(&f.id.ns) || self.idb_sel.as_ref().map(|i| *i != f.id).unwrap_or(false) {
                 continue;
             }
@@ -579,7 +631,39 @@ impl KubedogApp {
         }
     }
 
-    fn idb_model(&self, mut f: Found) -> Model {
+    fn idb_model(&self, instance: Arc<Found>) -> Arc<Model> {
+        let id = &instance.id;
+        let key = Self::idb_key(id);
+        let stamp = ModelStamp {
+            inputs: [Kind::ConfigMaps, Kind::Services].map(|k| self.idb_stamp(&id.ctx, k)),
+            answer: self.served.get(&key).and_then(|s| s.fetched),
+            allowed: self.login_allowed(&key),
+            // Expiry and recent restarts change with the clock, even without a watch update.
+            now: if self.served.contains_key(&key)
+                || instance.pods.iter().any(|p| p.stopped.is_some())
+            {
+                kube::now_secs()
+            } else {
+                0
+            },
+        };
+        if let Some((_, model)) = self
+            .idb_cache
+            .borrow()
+            .get(&id.ctx)
+            .and_then(|c| c.models.get(id))
+            .filter(|(s, _)| *s == stamp)
+        {
+            return model.clone();
+        }
+        let model = Arc::new(self.build_idb_model((*instance).clone()));
+        if let Some(cache) = self.idb_cache.borrow_mut().get_mut(&id.ctx) {
+            cache.models.insert(id.clone(), (stamp, model.clone()));
+        }
+        model
+    }
+
+    fn build_idb_model(&self, mut f: Found) -> Model {
         let key = Self::idb_key(&f.id);
         let s = self.served.get(&key);
         let trail: &[(i64, Value)] = s.map(|s| &s.trail[..]).unwrap_or(&[]);
@@ -695,7 +779,11 @@ impl KubedogApp {
 
     /// The IndentiaDB page: the instances, then the operator's own objects.
     pub(super) fn idb_front(&mut self, ui: &mut Ui, op: &powers::Op) -> Option<podxray::Go> {
-        let mut models: Vec<Model> = self.idb_shown().into_iter().map(|f| self.idb_model(f)).collect();
+        let mut models: Vec<Arc<Model>> = self
+            .idb_shown()
+            .into_iter()
+            .map(|f| self.idb_model(f))
+            .collect();
         models.sort_by_key(|m| m.verdict.state.rank());
         if models.is_empty() {
             let why = self.active.iter().filter(|c| self.ctx_shown(c)).find_map(|c| self.missing(c, Kind::Pods)).unwrap_or_else(|| "No pod runs IndentiaDB, in the namespaces that are shown.".into());
@@ -913,7 +1001,7 @@ mod tests {
             &key(&p),
             &Ok(json!({"licence":{"type":"trial"}}).to_string()),
         );
-        for f in groups {
+        for f in groups.iter().cloned() {
             let mine = f.pods[0].p.name == "db-0";
             let m = a.idb_model(f);
             assert_eq!(m.allowed, mine);
@@ -1071,5 +1159,42 @@ mod tests {
             .found
             .iter()
             .any(|f| f.title.contains("outvote")));
+    }
+
+    #[test]
+    fn discovery_reuses_unchanged_lists() {
+        let mut a = sample(vec![db("a", "StatefulSet", "db")]);
+        let unrelated = json!({"spec":{"containers":[{"image":"web:1"},{"image":"proxy:1"}]}});
+        a.lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap()
+            .items
+            .extend(vec![unrelated; 30_000]);
+        let first = a.idbs("c");
+        assert_eq!(first.len(), 1);
+        let again = a.idbs("c");
+        assert!(Arc::ptr_eq(&first, &again));
+        let model = || a.idb_model(first[0].clone());
+        let original = model();
+        assert!(Arc::ptr_eq(&original, &model()));
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::Services),
+            ListState::default(),
+        );
+        assert!(!Arc::ptr_eq(&original, &a.idb_model(first[0].clone())));
+        assert!(Arc::ptr_eq(&first, &a.idbs("c")));
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::ReplicaSets),
+            ListState::default(),
+        );
+        assert!(!Arc::ptr_eq(&first, &a.idbs("c")));
+        assert!(a.idbs("other").is_empty());
+        let l = a
+            .lists
+            .get_mut(&KubedogApp::list_key("c", Kind::Pods))
+            .unwrap();
+        l.gen += 1;
+        l.items.clear();
+        assert!(a.idbs("c").is_empty());
     }
 }
