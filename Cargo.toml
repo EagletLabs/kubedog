@@ -8,6 +8,7 @@ license = "Apache-2.0"
 repository = "https://github.com/EagletLabs/kubedog"
 
 [dependencies]
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 time = { version = "0.3", features = ["parsing"] }
 regex = "1"
 # The symbol fonts that come with egui: without them symbols are taken from the system, and not every system has them.

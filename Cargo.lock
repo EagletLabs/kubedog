@@ -1969,6 +1969,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "toml_edit",
  "ureq",
  "vt100",
  "wgpu",

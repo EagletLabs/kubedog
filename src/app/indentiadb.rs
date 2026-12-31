@@ -574,7 +574,7 @@ impl KubedogApp {
             config::Source::Other => Err("Its configuration isn't in a config map.".into()),
             config::Source::Map { name, key } => match self.refs(&f.id.ctx, Kind::ConfigMaps, &f.id.ns) {
                 None => Err(self.missing(&f.id.ctx, Kind::ConfigMaps).map(|w| format!("Not known: {w}.")).unwrap_or_default()),
-                Some(l) => l.into_iter().find(|m| m["metadata"]["name"] == name.as_str()).and_then(|m| m["data"][key].as_str()).map(config::read).ok_or_else(|| format!("Config map {name} has no {key}.")),
+                Some(l) => l.into_iter().find(|m| m["metadata"]["name"] == name.as_str()).and_then(|m| m["data"][key].as_str()).ok_or_else(|| format!("Config map {name} has no {key}.")).and_then(|text| config::read(text).ok_or_else(|| "The configuration or its settings could not be read.".into())),
             },
         }
     }
@@ -1054,5 +1054,22 @@ mod tests {
             .found
             .iter()
             .any(|x| x.title.starts_with("Reachable from outside")));
+    }
+
+    #[test]
+    fn inline_and_uncertain_modes() {
+        let mode = |t| config::mode(None, config::read(t).as_ref());
+        assert_eq!(mode("cluster = { enabled = true }"), config::Mode::Cluster);
+        assert_eq!(mode("cluster.enabled = 'yes'"), config::Mode::Unknown);
+        assert_eq!(mode("[cluster"), config::Mode::Unknown);
+        let a = sample(vec![
+            db("a", "StatefulSet", "db"),
+            db("b", "StatefulSet", "db"),
+        ]);
+        assert!(!a
+            .idb_model(a.idbs("c")[0].clone())
+            .found
+            .iter()
+            .any(|f| f.title.contains("outvote")));
     }
 }

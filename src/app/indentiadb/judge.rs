@@ -258,7 +258,7 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         say(Tone::Warning, format!("{all} pods of a single-node edition"), "The Community Edition doesn't form a cluster: each pod is a database of its own, so answers depend on which one is asked.".into(), "Run one pod, or use Enterprise.");
     } else if f.mode == Mode::Single && all > 1 {
         say(Tone::Warning, format!("{all} pods that don't form a cluster"), "Cluster mode is off in its configuration: each pod is a database of its own, so answers depend on which one is asked.".into(), "Run one pod, or turn cluster mode on.");
-    } else if all == 2 {
+    } else if f.mode == Mode::Cluster && all == 2 {
         say(Tone::Warning, "Two pods can't outvote each other".into(), "A cluster needs a majority to write: with two, losing one stops it.".into(), "Run three, or one.");
     }
     // A cluster is only as good as its spread: one node that takes the majority with it is no HA.
@@ -293,7 +293,7 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
         }
         // Only when every pod told: a leader that wasn't heard isn't a missing one.
         let told = answers.iter().filter(|p| p["leader"].is_number()).count();
-        if all > 1 && told == all && n("leaders") == 0.0 && edition != Some(Edition::Community) && f.mode != Mode::Single {
+        if all > 1 && told == all && n("leaders") == 0.0 && edition != Some(Edition::Community) && f.mode == Mode::Cluster {
             say(Tone::Danger, "It has no leader".into(), "None of its pods leads the cluster, so nothing can be written.".into(), "Check that the pods reach each other.");
         }
         if n("lag") > 1000.0 {
@@ -445,7 +445,9 @@ mod tests {
     #[test]
     fn pods_and_copies() {
         assert_eq!(first(&found(3), Edition::Enterprise, None, None).0, State::Running);
-        assert_eq!(first(&found(2), Edition::Enterprise, None, None).2, "Two pods can't outvote each other");
+        let mut pair = found(2);
+        pair.mode = Mode::Cluster;
+        assert_eq!(first(&pair, Edition::Enterprise, None, None).2, "Two pods can't outvote each other");
         assert_eq!(first(&found(3), Edition::Community, None, None).2, "3 pods of a single-node edition");
         let mut off = found(0);
         assert_eq!(first(&off, Edition::Enterprise, None, None).0, State::Off);
@@ -515,9 +517,20 @@ mod tests {
         let f = findings(&found(1), None, None, Some(&not), None, 0);
         assert_eq!((f[0].title.as_str(), f[0].why.as_str()), ("graph-0 says it isn't ready", "Its reason: no leader."));
         let pods = |n: usize| (0..n).map(|_| json!({ "leader": 0.0 })).collect::<Vec<_>>();
-        assert_eq!(first(&found(3), Edition::Enterprise, None, Some(&json!({ "leaders": 0.0, "pods": pods(3) }))).2, "It has no leader");
+        let mut cluster = found(3);
+        cluster.mode = Mode::Cluster;
+        assert_eq!(
+            first(
+                &cluster,
+                Edition::Enterprise,
+                None,
+                Some(&json!({ "leaders": 0.0, "pods": pods(3) }))
+            )
+            .2,
+            "It has no leader"
+        );
         // One pod wasn't heard: it may be the leader.
-        assert_eq!(first(&found(3), Edition::Enterprise, None, Some(&json!({ "leaders": 0.0, "pods": pods(2) }))).0, State::Running);
+        assert_eq!(first(&cluster, Edition::Enterprise, None, Some(&json!({ "leaders": 0.0, "pods": pods(2) }))).0, State::Running);
         assert_eq!(first(&found(1), Edition::Enterprise, None, Some(&json!({ "open": true }))).2, "It may not ask for a login");
     }
 

@@ -112,21 +112,39 @@ pub(super) fn source(spec: &Value, c: &Value) -> Source {
     one(&v["configMap"]).or_else(|| several.iter().map(|s| &s["configMap"]).filter(|m| several.len() == 1 || m["items"].is_array()).find_map(one)).unwrap_or(Source::Other)
 }
 
-/// The settings it knows, out of a TOML file: plain values under a `[section]`.
-pub(super) fn read(text: &str) -> Conf {
+/// Parse the full document, retaining only known, correctly typed settings.
+pub(super) fn read(text: &str) -> Option<Conf> {
+    let doc = toml_edit::Document::parse(text).ok()?;
     let mut out = Conf::new();
-    let mut section = String::new();
-    for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()) {
-        if let Some(s) = line.strip_prefix('[') {
-            section = s.trim_end_matches(']').trim().to_string();
-        } else if let Some((k, v)) = line.split_once('=') {
-            let k = if section.is_empty() { k.trim().to_string() } else { format!("{section}.{}", k.trim()) };
-            if FILE.contains(&k.as_str()) {
-                out.insert(k, v.trim().trim_matches('"').to_string());
+    for key in FILE {
+        let (section, field) = key.split_once('.')?;
+        let Some(table) = doc.as_table().get(section) else {
+            continue;
+        };
+        let Some(item) = table.as_table_like()?.get(field) else {
+            continue;
+        };
+        let value = match field {
+            "num_shards" => u32::try_from(item.as_integer()?)
+                .ok()
+                .filter(|n| *n > 0)?
+                .to_string(),
+            "replicas_per_shard" => {
+                let replicas = u32::try_from(item.as_integer()?).ok()?;
+                replicas.checked_add(1)?;
+                replicas.to_string()
             }
-        }
+            _ => item.as_bool()?.to_string(),
+        };
+        out.insert(key.into(), value);
     }
-    out
+    Some(out)
+}
+
+pub(super) fn copies(c: &Conf) -> Option<u32> {
+    c.get("cluster.replicas_per_shard")
+        .map_or(Some(2), |v| v.parse::<u32>().ok())?
+        .checked_add(1)
 }
 
 #[cfg(test)]
@@ -136,7 +154,7 @@ mod tests {
 
     #[test]
     fn single_or_cluster() {
-        let m = |t: &str| mode(Some(Edition::Enterprise), Some(&read(t)));
+        let m = |t: &str| mode(Some(Edition::Enterprise), read(t).as_ref());
         assert_eq!(m("[cluster]\nenabled = true # three\nnum_shards = 4\n"), Mode::Cluster);
         assert_eq!(m("[cluster]\nenabled = false\n[other]\nenabled = true\n"), Mode::Single);
         assert_eq!(m("[server]\nport = 7001\n"), Mode::Single, "off when it isn't there");
@@ -150,7 +168,12 @@ mod tests {
 
     #[test]
     fn only_known_settings_are_kept() {
-        assert_eq!(read("[security]\ntls_enabled = true\npassword = \"x\"\n").len(), 1);
+        assert_eq!(
+            read("[security]\ntls_enabled = true\npassword = \"x\"\n")
+                .unwrap()
+                .len(),
+            1
+        );
         let c = json!({ "env": [{ "name": "SURREALDB_URL", "value": "surrealkv:///data/db" }, { "name": "IG_S3_SECRET_KEY", "value": "x" }, { "name": "IG_PRODUCTION", "value": "true" }, { "name": "ES_TEXT_ENGINE", "valueFrom": {} }] });
         assert_eq!(env(&c).into_iter().collect::<Vec<_>>(), [("IG_PRODUCTION".to_string(), "true".to_string()), (ON_DISK.into(), "true".into())]);
         assert!(env(&json!({ "env": [{ "name": "SURREALDB_URL", "value": "wss://u:p@db:8000" }] })).is_empty());
@@ -166,5 +189,19 @@ mod tests {
         assert_eq!(at(json!([{ "name": "i", "mountPath": "/etc/x/" }]), json!(["--config", "/etc/x/db.toml"])), map("listed", "a"));
         assert_eq!(at(json!([{ "name": "s", "mountPath": "/config" }]), json!(["--config", "/config/db.toml"])), Source::Other);
         assert_eq!(at(json!([]), json!(["serve"])), Source::Image);
+    }
+
+    #[test]
+    fn shard_counts_are_bounded() {
+        let conf = |n: &str| {
+            read(&format!(
+                "[cluster]\nenabled=true\nnum_shards=2\nreplicas_per_shard={n}"
+            ))
+        };
+        assert!(conf("4294967295").is_none());
+        assert!(conf("-1").is_none());
+        assert_eq!(copies(&conf("4_294_967_294").unwrap()), Some(u32::MAX));
+        assert_eq!(copies(&conf("2").unwrap()), Some(3));
+        assert!(read("cluster.num_shards=0").is_none());
     }
 }

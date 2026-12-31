@@ -281,7 +281,13 @@ fn running(ui: &mut Ui, m: &Model) {
             let shards = n("cluster.num_shards", 1);
             setting_row(ui, "Shards", "", &shards.to_string(), if shards == 1 { "All data in one group, copied to every voting node." } else { "" });
             if shards > 1 {
-                setting_row(ui, "Copies of a shard", "", &(n("cluster.replicas_per_shard", 2) + 1).to_string(), "The leader's included, when there are enough nodes.");
+                setting_row(
+                    ui,
+                    "Copies of a shard",
+                    "",
+                    &config::copies(c).map_or_else(|| "not known".into(), |n| n.to_string()),
+                    "The leader's included, when there are enough nodes.",
+                );
             }
         }
         let is = |k: &str| c.get(k).map(|v| v == "true").unwrap_or(false);
