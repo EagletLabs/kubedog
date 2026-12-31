@@ -227,25 +227,115 @@ impl KubedogApp {
         out
     }
 
+    /// What of the Events shown (the chosen namespaces of the shown clusters) wasn't read, and why; None when all
+    /// of it was, so that only then no warnings means quiet.
+    fn events_unread(&self) -> Option<String> {
+        let shown: Vec<&String> = self.active.iter().filter(|c| self.ctx_shown(c)).collect();
+        let many = shown.len() > 1;
+        let chosen = self.ns_chosen();
+        let place = |c: &str, ns: &str| {
+            if many {
+                format!("{ns} ({})", ctx_label(c))
+            } else {
+                ns.to_string()
+            }
+        };
+        // A cluster as a whole; with one shown it needs no name.
+        let whole = |c: &str| {
+            if many {
+                format!("cluster {}", ctx_label(c))
+            } else {
+                String::new()
+            }
+        };
+        let (mut refused, mut failed, mut unread, mut pending) = (vec![], vec![], vec![], vec![]);
+        // Chosen namespaces that no cluster has been found to answer for.
+        let mut nowhere = chosen.clone();
+        for c in shown {
+            let list = self
+                .lists
+                .get(&Self::list_key(c, Kind::Events))
+                .filter(|l| l.fetched.is_some() || l.error.is_some());
+            let Some(l) = list else {
+                pending.push(whole(c));
+                nowhere.clear();
+                continue;
+            };
+            let Some(by_ns) = &l.by_ns else {
+                if let Some(e) = &l.error {
+                    if is_refusal(e) {
+                        &mut refused
+                    } else {
+                        &mut failed
+                    }
+                    .push(whole(c));
+                }
+                nowhere.clear();
+                continue;
+            };
+            for (ns, e) in by_ns.failed.iter().filter(|f| self.ns_ok(&f.0)) {
+                if is_refusal(e) {
+                    &mut refused
+                } else {
+                    &mut failed
+                }
+                .push(place(c, ns));
+            }
+            // Namespaces it has that this read didn't ask for: chosen since, or too many to read.
+            let missed = self
+                .namespaces
+                .get(c)
+                .into_iter()
+                .flatten()
+                .filter(|n| self.ns_ok(n) && !by_ns.names.contains(n));
+            for ns in missed {
+                if l.loading { &mut pending } else { &mut unread }.push(place(c, ns));
+                nowhere.retain(|n| n != ns);
+            }
+            nowhere.retain(|n| !by_ns.names.contains(n));
+            // The list of Events says the same of such an account (`scope_note`).
+            if chosen.is_empty() && by_ns.own_only {
+                unread.push(place(c, "other namespaces"));
+            }
+        }
+        unread.append(&mut nowhere);
+        let said = |what: &str, places: &[String], end: &str| {
+            let named: Vec<&str> = places
+                .iter()
+                .map(|p| p.as_str())
+                .filter(|p| !p.is_empty())
+                .collect();
+            let more = if named.len() > 3 {
+                format!(" and {} more", named.len() - 3)
+            } else {
+                String::new()
+            };
+            let at = if named.is_empty() {
+                String::new()
+            } else {
+                format!(" in {}{more}", named[..named.len().min(3)].join(", "))
+            };
+            (!places.is_empty()).then(|| format!("{what}{at}{end}"))
+        };
+        let notes: Vec<String> = [
+            said("your account can't see Events", &refused, ""),
+            said("Events couldn't be read", &failed, ""),
+            said("Events weren't read", &unread, ""),
+            said("Loading events", &pending, "…"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!notes.is_empty()).then(|| notes.join(" · "))
+    }
+
     /// Headline tiles, pod health ring, per-node load, failing events and top consumers.
     pub(super) fn cluster_dashboard(&self, ui: &mut Ui, open_node: &mut Option<String>, open_page: &mut Option<Page>) -> Option<Selected> {
         let mut open: Option<Selected> = None;
         let nodes = self.rows_all(Kind::Nodes).unwrap_or_default();
         let pods = self.rows_all(Kind::Pods).unwrap_or_default();
         let events = self.rows_all(Kind::Events).unwrap_or_default();
-        // A refused read also sets fetched. Only call it quiet once every shown cluster answered.
-        let event_note = self
-            .active
-            .iter()
-            .filter(|c| self.ctx_shown(c))
-            .find_map(|c| match self.lists.get(&Self::list_key(c, Kind::Events)) {
-                Some(l) if l.error.as_deref().is_some_and(is_refusal) => {
-                    Some("your account can't see Events")
-                }
-                Some(l) if l.error.is_some() => Some("Events couldn't be read"),
-                Some(l) if l.fetched.is_some() => None,
-                _ => Some("Loading events…"),
-            });
+        let event_note = self.events_unread();
         let deps = self.rows_all(Kind::Deployments).unwrap_or_default();
         let status = |r: &Row| r.cells.get(1).map(|c| c.text.clone()).unwrap_or_default();
         let running = pods.iter().filter(|(_, r)| status(r) == "Running").count();
@@ -298,13 +388,13 @@ impl KubedogApp {
             (View::Resource(Kind::Nodes), Some("Memory Usage")),
             (View::Resource(Kind::Events), Some("Type")),
         ];
-        if let Some(note) = event_note {
-            tiles[5] = (
-                "Warnings, last hour",
-                "–".into(),
-                note.into(),
-                TEXT_SUBTLE(),
-            );
+        if let Some(note) = &event_note {
+            // Warnings that were read still count, as in the list; without any it isn't known whether it's quiet.
+            tiles[5].2 = note.clone();
+            if warn_hour.is_empty() {
+                tiles[5].1 = "–".into();
+                tiles[5].3 = TEXT_SUBTLE();
+            }
         }
         if refused {
             pages[3].0 = View::Resource(Kind::Pods);
@@ -336,6 +426,10 @@ impl KubedogApp {
         grid(ui, tiles.len(), u(170.0), u(112.0), 14.0, |ui, i, r| {
             let t = &tiles[i];
             let tip = match pages[i].0 {
+                // The tile may be too narrow for all of it.
+                View::Resource(Kind::Events) if event_note.is_some() => {
+                    format!("Open Events\n{}", event_note.as_deref().unwrap_or_default())
+                }
                 View::Resource(k) => format!("Open {}", k.label()),
                 _ => "Open the nodes in Grafana's numbers".to_string(),
             };
@@ -457,10 +551,14 @@ impl KubedogApp {
         groups.sort_by(|a, b| a.5.partial_cmp(&b.5).unwrap_or(std::cmp::Ordering::Equal));
         if groups.is_empty() {
             empty_box(ui, 90.0, |ui| {
-                let note = event_note.unwrap_or("No warning events. All quiet.");
+                let note = event_note.as_deref().unwrap_or("No warning events. All quiet.");
                 ui.label(RichText::new(note).size(z(14.5)).color(TEXT_SUBTLE()));
             });
         } else {
+            if let Some(note) = &event_note {
+                ui.label(RichText::new(note).size(z(12.5)).color(TEXT_SUBTLE()));
+                ui.add_space(4.0);
+            }
             card(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let wide = ui.available_width() >= u(760.0);
@@ -778,6 +876,333 @@ mod tests {
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected));
             assert!(shown, "{expected}");
         }
+    }
+
+    /// An app that reads Events with a stand-in kubectl: namespace "denied" is refused, "slow" times out, "warned"
+    /// has a warning, any other has no events. Cluster "wide" refuses Events for the whole cluster only, "closed"
+    /// everywhere, "down" gives no answer, and in "own" and "alone" the account may only read its context's
+    /// namespace: "own" says so when asked, "alone" only when Events are read.
+    #[cfg(unix)]
+    fn events_app(name: &str, clusters: &[(&str, &[&str])]) -> KubedogApp {
+        use std::os::unix::fs::PermissionsExt;
+        let mut app = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        let path =
+            std::env::temp_dir().join(format!("kubedog-events-{name}-{}", std::process::id()));
+        let script = r#"#!/bin/sh
+case "$* " in
+  *"--context own auth can-i"*) echo no;;
+  *"auth can-i"*) echo yes;;
+  *"--context alone get namespaces "*|*"--context alone get projects"*|*"--context alone "*"--all-namespaces"*) echo 'Error from server (Forbidden)' >&2; exit 1;;
+  *"get namespaces "*) echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"denied"}}]}';;
+  *"--context down "*) echo 'Unable to connect to the server: i/o timeout' >&2; exit 1;;
+  *"--context closed "*|*"--context wide "*"--all-namespaces"*|*"-n denied "*) echo 'Error from server (Forbidden): events is forbidden' >&2; exit 1;;
+  *"-n slow "*) echo 'Unable to connect to the server: i/o timeout' >&2; exit 1;;
+  *"-n warned "*) echo '{"items":[{"metadata":{"name":"e","namespace":"warned"},"type":"Warning","reason":"BackOff","count":1,"involvedObject":{"kind":"Pod","name":"p"},"lastTimestamp":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}]}';;
+  *) echo '{"items":[]}';;
+esac
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        app.kubectl.bin = Some(path);
+        for (c, names) in clusters {
+            app.active.push(c.to_string());
+            events_in(&mut app, c, names);
+        }
+        app
+    }
+
+    /// Lists these namespaces for a cluster, as its settings do; none is the whole cluster.
+    #[cfg(unix)]
+    fn events_in(app: &mut KubedogApp, c: &str, names: &[&str]) {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        if !names.is_empty() {
+            app.namespaces.insert(c.into(), names.clone());
+            app.prefs.ctx_namespaces.insert(c.into(), names);
+        }
+    }
+
+    #[cfg(unix)]
+    fn read_events(app: &mut KubedogApp, c: &str) {
+        app.fetch_list(c, Kind::Events);
+        let start = Instant::now();
+        while app.lists[&KubedogApp::list_key(c, Kind::Events)].loading {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+            app.handle_messages();
+        }
+    }
+
+    /// The warnings tile and Failing events with these namespaces chosen: the number, and what's said in both
+    /// places. The number is the list's, or a dash.
+    #[cfg(unix)]
+    fn events_said(app: &mut KubedogApp, chosen: &[&str]) -> String {
+        app.set_ns_choice(chosen.iter().map(|n| n.to_string()).collect());
+        let ctx = app.egui_ctx.clone();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            app.cluster_dashboard(ui, &mut None, &mut None);
+        });
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let at = texts
+            .iter()
+            .position(|t| t == "Warnings, last hour")
+            .unwrap();
+        let (number, hint) = (&texts[at + 1], &texts[at + 2]);
+        let listed = app
+            .build_list_cache(Kind::Events, String::new(), "Name", true)
+            .rows
+            .len();
+        assert!(
+            number == "–" || *number == listed.to_string(),
+            "{number} on the tile, {listed} in the list"
+        );
+        let quiet = texts.iter().any(|t| t == "No warning events. All quiet.");
+        assert_eq!(quiet, hint == "quiet", "{hint}");
+        if hint != "quiet" && hint != "see below" {
+            assert_eq!(
+                texts.iter().filter(|t| *t == hint).count(),
+                2,
+                "{hint}: on the tile and under Failing events"
+            );
+        }
+        format!("{number} {hint}")
+    }
+
+    /// Says all that differs at once, so one wrong mix doesn't hide the next.
+    #[cfg(unix)]
+    fn events_check(app: &mut KubedogApp, mixes: &[(&[&str], &str)]) {
+        let wrong: Vec<String> = mixes
+            .iter()
+            .filter_map(|(chosen, want)| {
+                let got = events_said(app, chosen);
+                (got != *want).then(|| format!("{chosen:?}: \"{got}\" instead of \"{want}\""))
+            })
+            .collect();
+        if let Some(p) = &app.kubectl.bin {
+            let _ = std::fs::remove_file(p);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_say_which_namespaces_were_refused() {
+        let mut app = events_app("refused", &[("east", &["default", "denied"])]);
+        read_events(&mut app, "east");
+        events_check(
+            &mut app,
+            &[
+                (&["denied"], "– your account can't see Events in denied"),
+                (&["default"], "0 quiet"),
+                (&[], "– your account can't see Events in denied"),
+                (
+                    &["default", "denied"],
+                    "– your account can't see Events in denied",
+                ),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_count_warnings_next_to_a_failure() {
+        let mut app = events_app(
+            "mixed",
+            &[("east", &["default", "denied", "slow", "warned"])],
+        );
+        read_events(&mut app, "east");
+        events_check(
+            &mut app,
+            &[
+                (&["slow"], "– Events couldn't be read in slow"),
+                (&["default", "slow"], "– Events couldn't be read in slow"),
+                (&["warned"], "1 see below"),
+                (&["slow", "warned"], "1 Events couldn't be read in slow"),
+                (
+                    &[],
+                    "1 your account can't see Events in denied · Events couldn't be read in slow",
+                ),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_when_no_namespace_could_be_read() {
+        let mut app = events_app("none", &[("east", &["denied", "slow"])]);
+        read_events(&mut app, "east");
+        events_check(
+            &mut app,
+            &[
+                (&["slow"], "– Events couldn't be read in slow"),
+                (&["denied"], "– your account can't see Events in denied"),
+                (
+                    &[],
+                    "– your account can't see Events in denied · Events couldn't be read in slow",
+                ),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_of_a_namespace_not_read_yet() {
+        let mut app = events_app("pending", &[("east", &["default"])]);
+        read_events(&mut app, "east");
+        events_in(&mut app, "east", &["default", "denied", "shop"]);
+        let asked = [
+            (&["shop"][..], "– Events weren't read in shop"),
+            (&["default"], "0 quiet"),
+            (&["elsewhere"], "– Events weren't read in elsewhere"),
+        ];
+        let first: Vec<String> = asked.iter().map(|a| events_said(&mut app, a.0)).collect();
+        // Being read now: no answer is taken before the check.
+        app.fetch_list("east", Kind::Events);
+        let reading: Vec<String> = [&["shop"][..], &["default"], &[]]
+            .iter()
+            .map(|c| events_said(&mut app, c))
+            .collect();
+        while app.lists[&KubedogApp::list_key("east", Kind::Events)].loading {
+            std::thread::sleep(Duration::from_millis(5));
+            app.handle_messages();
+        }
+        events_check(
+            &mut app,
+            &[
+                (&["shop"], "0 quiet"),
+                (&[], "– your account can't see Events in denied"),
+            ],
+        );
+        assert_eq!(first, asked.map(|a| a.1));
+        assert_eq!(
+            reading,
+            [
+                "– Loading events in shop…",
+                "0 quiet",
+                "– Loading events in denied, shop…"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_of_several_clusters() {
+        let mut app = events_app(
+            "clusters",
+            &[
+                ("east", &["default", "denied"]),
+                ("west", &["default", "warned"]),
+                ("closed", &[]),
+            ],
+        );
+        read_events(&mut app, "east");
+        let mut got = vec![events_said(&mut app, &["default"])];
+        read_events(&mut app, "west");
+        app.active.pop();
+        got.push(events_said(&mut app, &["default"]));
+        got.push(events_said(&mut app, &["denied"]));
+        got.push(events_said(&mut app, &["warned"]));
+        got.push(events_said(&mut app, &[]));
+        app.active.push("closed".into());
+        read_events(&mut app, "closed");
+        got.push(events_said(&mut app, &["default"]));
+        got.push(events_said(&mut app, &[]));
+        app.active[2] = "down".into();
+        read_events(&mut app, "down");
+        got.push(events_said(&mut app, &["denied"]));
+        app.ns_ctx = Some("west".into());
+        got.push(events_said(&mut app, &["default"]));
+        app.ns_ctx = Some("east".into());
+        got.push(events_said(&mut app, &[]));
+        events_check(&mut app, &[]);
+        assert_eq!(got, [
+            "– Loading events in cluster west, cluster closed…",
+            "0 quiet",
+            "– your account can't see Events in denied (east)",
+            "1 see below",
+            "1 your account can't see Events in denied (east)",
+            "– your account can't see Events in default (closed)",
+            "1 your account can't see Events in denied (east), denied (closed), default (closed)",
+            "– your account can't see Events in denied (east) · Events couldn't be read in cluster down",
+            "0 quiet",
+            "– your account can't see Events in denied",
+        ]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_where_only_the_whole_cluster_is_refused() {
+        let mut app = events_app("wide", &[("wide", &[])]);
+        app.namespaces.insert(
+            "wide".into(),
+            vec!["default".into(), "denied".into(), "later".into()],
+        );
+        read_events(&mut app, "wide");
+        events_check(
+            &mut app,
+            &[
+                (&["default"], "0 quiet"),
+                (&["denied"], "– your account can't see Events in denied"),
+                (&["later"], "– Events weren't read in later"),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_of_an_account_with_one_namespace() {
+        for c in ["own", "alone"] {
+            let mut app = events_app(c, &[(c, &[])]);
+            app.namespaces.insert(c.into(), vec!["default".into()]);
+            read_events(&mut app, c);
+            events_check(
+                &mut app,
+                &[
+                    (&["default"], "0 quiet"),
+                    (&[], "– Events weren't read in other namespaces"),
+                ],
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overview_events_forget_a_failure_that_is_over() {
+        let mut app = events_app("again", &[("east", &["default", "denied"])]);
+        read_events(&mut app, "east");
+        let before = events_said(&mut app, &[]);
+        // The right was given.
+        let bin = app.kubectl.bin.clone().unwrap();
+        let text = std::fs::read_to_string(&bin)
+            .unwrap()
+            .replace("-n denied", "-n other");
+        std::fs::write(&bin, text).unwrap();
+        read_events(&mut app, "east");
+        let given = events_said(&mut app, &[]);
+        // Then the cluster refuses it all.
+        std::fs::write(&bin, "#!/bin/sh\necho Forbidden >&2; exit 1\n").unwrap();
+        read_events(&mut app, "east");
+        events_check(
+            &mut app,
+            &[
+                (&["default"], "– your account can't see Events in default"),
+                (&[], "– your account can't see Events in default, denied"),
+            ],
+        );
+        assert_eq!(
+            [before.as_str(), given.as_str()],
+            ["– your account can't see Events in denied", "0 quiet"]
+        );
     }
 
     #[test]

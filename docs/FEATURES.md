@@ -44,7 +44,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it.
   Pod, deployment and warning counts follow the selected namespaces. CPU and memory open the nodes with
   the busiest first, warnings open Events with the warnings first.
-  An empty Events list shows no warnings once loaded. The overview says when Events are still loading or access was refused.
+  An empty Events list shows no warnings once loaded. The overview says when Events are still loading,
+  and names the namespaces or clusters whose Events were refused or couldn't be read.
   The order applies even when the column is hidden. Tiles based on Grafana open its list of nodes.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
