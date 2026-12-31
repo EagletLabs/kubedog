@@ -1008,7 +1008,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **IndentiaDB**, also called IndentiaGraph (a graph database): Enterprise, Community Edition and Trial, found by their
   pods, whether its operator made them or not:
   - **Found by:** an image named `indentiadb` or `indentiagraph` (also with `-enterprise`, `-community` or `-trial`), or
-    the command `indentiagraph serve`. The operator, a router and a Job's pods aren't one. A StatefulSet or Deployment
+    the command `indentiagraph serve`. Auto also checks known workload templates. An explicit helper command, a router
+    and a Job's pods don't count. A StatefulSet, standalone ReplicaSet or Deployment
     with 0 replicas is shown as Switched off. Kubedog follows the controlling ReplicaSet to its Deployment when
     it can read that parent. Otherwise the ReplicaSet stays separate. Permission belongs to one workload and
     a replacement with the same name needs its own permission.

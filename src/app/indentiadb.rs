@@ -103,10 +103,29 @@ impl Found {
 fn serves(c: &Value) -> Option<bool> {
     let w = redis::tokens(c);
     let program = |t: &String| PROGRAMS.contains(&t.rsplit('/').next().unwrap_or(""));
+    let explicit = c["command"].as_array().is_some_and(|a| !a.is_empty());
+    if explicit && !w.first().is_some_and(program) {
+        // A shell may launch the server. An arbitrary command mentioning it (echo, sleep, etc.) is a helper.
+        let shell = w
+            .first()
+            .is_some_and(|s| matches!(s.rsplit('/').next(), Some("sh" | "bash" | "ash")));
+        return Some(
+            shell
+                && w.windows(2).enumerate().any(|(i, pair)| {
+                    i > 0
+                        && matches!(
+                            w[i - 1].as_str(),
+                            "-c" | "-ec" | "-lc" | "exec" | "&&" | ";"
+                        )
+                        && program(&pair[0])
+                        && pair[1] == "serve"
+                }),
+        );
+    }
     let word = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !t.starts_with('-');
     let mut said: Vec<&str> = w.windows(2).filter(|x| program(&x[0])).map(|x| x[1].as_str()).filter(|t| word(t)).collect();
     // Only arguments: they go to the image's own program, so another image's `serve` says nothing here.
-    if judge::edition_of(c["image"].as_str().unwrap_or("")).is_some() && c["command"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+    if !explicit && judge::edition_of(c["image"].as_str().unwrap_or("")).is_some() {
         said.extend(w.first().map(|t| t.as_str()).filter(|t| word(t)));
     }
     if said.is_empty() { None } else { Some(said.contains(&"serve")) }
@@ -557,7 +576,7 @@ impl KubedogApp {
         find(ctx, &pods.items, &owners)
     }
 
-    /// Whether the open clusters have an IndentiaDB among their pods.
+    /// Auto uses the same server pods and workload templates as the page.
     pub(super) fn has_idb(&self) -> bool {
         self.active.iter().any(|c| !self.idbs(c).is_empty())
     }
@@ -1196,5 +1215,26 @@ mod tests {
         l.gen += 1;
         l.items.clear();
         assert!(a.idbs("c").is_empty());
+    }
+
+    #[test]
+    fn auto_matches_server_discovery() {
+        let mut p = db("a", "StatefulSet", "db");
+        p["spec"]["containers"][0]["command"] = json!(["sleep", "100"]);
+        assert!(!sample(vec![p.clone()]).has_idb());
+        p["spec"]["containers"][0]["command"] = json!(["sh", "-c", "sleep 1"]);
+        assert!(!sample(vec![p]).has_idb());
+        assert!(!sample(vec![db("j", "Job", "load")]).has_idb());
+        let mut a = sample(vec![]);
+        let w = json!({"metadata":{"namespace":"shop","name":"off","uid":"off"},"spec":{"replicas":0,"template":db("x","StatefulSet","off")}});
+        a.lists.insert(
+            KubedogApp::list_key("c", Kind::StatefulSets),
+            ListState {
+                items: vec![w],
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        assert!(a.power_found("indentiadb"));
     }
 }
