@@ -882,7 +882,11 @@ impl KubedogApp {
             .map(|r| &r.answer);
         let trail: &[(i64, Value)] = s.map(|s| &s.trail[..]).unwrap_or(&[]);
         let data = s.and_then(|s| s.data.clone());
-        let licence = data.as_ref().and_then(|d| judge::licence(&d["licence"]));
+        // The last successful reading owns this count, even if a later request failed.
+        let licence = data.as_ref().and_then(|d| {
+            let received = trail.last()?.0;
+            judge::licence_at(&d["licence"], received, kube::now_secs())
+        });
         let edition = licence.as_ref().map(|l| l.edition).or_else(|| judge::edition_of(&f.image));
         let conf = self.idb_conf(&f);
         f.mode = config::mode(edition, conf.as_ref().ok());

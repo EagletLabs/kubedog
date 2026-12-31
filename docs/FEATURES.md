@@ -1037,7 +1037,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - **After you allow it** (`/_license`, `/ready` and `/metrics` of its pods, without a login, through a short-lived port
     forward, six pods at most): a trial or licence that has ended (its pods stay ready while requests are refused) or
     ends within 14 days. The earliest reported end counts, including timestamp offsets. A date alone includes
-    that whole UTC day. An unknown end is shown separately from the free edition. Also shown are the reason
+    that whole UTC day. Remaining days count down from the reading. An unknown end is shown separately from the free edition. Also shown are the reason
     a pod gives for not being ready, a full disk, and, where its metrics are open, queries a second,
     failed queries, how far a copy is behind, shards without a working copy and a cluster without a leader. Open metrics
     are a warning only when the response contains recognisable product metrics. An external access warning

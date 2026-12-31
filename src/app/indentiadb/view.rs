@@ -66,6 +66,7 @@ pub(super) fn front(ui: &mut Ui, models: &[Arc<Model>], multi: bool) -> Option<I
         .min();
     let (value, sub, col) = match next {
         Some((_, d, name)) if d < 0 => ("Ended".to_string(), name.clone(), DANGER()),
+        Some((_, 0, name)) => ("Under a day".into(), format!("until {name}'s ends"), WARNING()),
         Some((_, d, name)) => (face::many(d, "day"), format!("until {name}'s ends"), if d <= 14 { WARNING() } else { SUCCESS() }),
         None if models.iter().filter_map(|m| m.licence.as_ref()).any(|l| l.edition != Edition::Community) => ("Not known".into(), "no confirmed end date".into(), TEXT_SUBTLE()),
         None if asked > 0 => ("No end date".into(), format!("of the {asked} looked inside"), SUCCESS()),

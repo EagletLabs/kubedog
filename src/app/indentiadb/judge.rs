@@ -50,10 +50,11 @@ pub(super) struct Licence {
 }
 
 pub(super) fn licence(v: &Value) -> Option<Licence> {
-    licence_at(v, kube::now_secs())
+    let now = kube::now_secs();
+    licence_at(v, now, now)
 }
 
-fn licence_at(v: &Value, now: i64) -> Option<Licence> {
+pub(super) fn licence_at(v: &Value, received: i64, now: i64) -> Option<Licence> {
     use time::{format_description::well_known::Rfc3339, OffsetDateTime};
     let kind = v["type"].as_str()?;
     let edition = match kind {
@@ -74,26 +75,28 @@ fn licence_at(v: &Value, now: i64) -> Option<Licence> {
             .unix_timestamp();
         Some((end, s.to_owned()))
     });
-    let count = v["days_remaining"]
-        .as_i64()
-        .and_then(|d| now.checked_add(d.checked_mul(86400)?));
-    // Keep the earlier evidence. Don't display a contradictory later date beside the count.
-    let (expiry, until) = match (date, count) {
-        (Some((end, _)), Some(c))
-            if (end - now).div_euclid(86400) > (c - now).div_euclid(86400) =>
-        {
-            (Some(c), None)
-        }
-        (Some((end, s)), _) => (Some(end), Some(s)),
-        (None, c) => (c, None),
-    };
-    let days = expiry.map(|end| {
-        if until.is_some() && end == now {
+    // A count has only day precision. In particular zero is not proof of expiry
+    // one second after the reply. Age it by whole days since that reading.
+    let count = v["days_remaining"].as_i64().and_then(|d| {
+        let end = received.checked_add(d.checked_mul(86400)?)?;
+        let elapsed = now.saturating_sub(received).max(0) / 86400;
+        Some((end, d.saturating_sub(elapsed)))
+    });
+    let dated = date.map(|(end, text)| {
+        let days = if text.len() > 10 && end == now {
             -1
         } else {
-            (end - now).div_euclid(86400)
-        }
+            end.saturating_sub(now).div_euclid(86400)
+        };
+        (end, days, text)
     });
+    // Prefer a precise date unless the count gives an earlier day.
+    let (expiry, days, until) = match (dated, count) {
+        (Some((_, days, _)), Some((end, d))) if d < days => (Some(end), Some(d), None),
+        (Some((end, d, text)), _) => (Some(end), Some(d), Some(text)),
+        (None, Some((end, d))) => (Some(end), Some(d), None),
+        (None, None) => (None, None, None),
+    };
     Some(Licence {
         edition,
         key: kind == "licensed",
@@ -112,9 +115,23 @@ pub(super) fn licence_words(l: &Licence) -> (String, Tone) {
     let what = if l.edition == Edition::Trial { "trial" } else { "licence" };
     match (l.days, &l.until) {
         (Some(d), Some(u)) if d < 0 => (format!("{what} ended on {u}"), Tone::Danger),
-        (Some(d), Some(u)) => (format!("{what} until {u} ({})", if d == 0 { "today is the last day".into() } else { format!("{} left", face::many(d, "day")) }), if d <= SOON { Tone::Warning } else { Tone::Success }),
+        (Some(d), Some(u)) => (
+            format!(
+                "{what} until {u} ({})",
+                if d == 0 {
+                    "less than a day left".into()
+                } else {
+                    format!("{} left", face::many(d, "day"))
+                }
+            ),
+            if d <= SOON {
+                Tone::Warning
+            } else {
+                Tone::Success
+            },
+        ),
         (Some(d), None) if d < 0 => (format!("{what} ended"), Tone::Danger),
-        (Some(0), None) => (format!("{what} ends today"), Tone::Warning),
+        (Some(0), None) => (format!("{what} ends in less than a day"), Tone::Warning),
         (Some(d), None) => (
             format!("{what} ends in {}", face::many(d, "day")),
             if d <= SOON {
@@ -180,7 +197,7 @@ pub(super) fn findings(f: &Found, edition: Option<Edition>, licence: Option<&Lic
                 format!(
                     "It ends{until} {}. After that it refuses requests.",
                     if d == 0 {
-                        "today".into()
+                        "in less than a day".into()
                     } else {
                         format!("in {}", face::many(d, "day"))
                     }
@@ -552,6 +569,7 @@ mod tests {
             licence_at(
                 &json!({"type":"trial","expires_at":s,"days_remaining":days}),
                 0,
+                0,
             )
             .unwrap()
         };
@@ -563,5 +581,29 @@ mod tests {
         assert_eq!(at("1969-12-31", Some(30)).days, Some(-1));
         assert_eq!(at("1970-01-30", Some(-1)).until, None);
         assert_eq!(at("1970-02-31", Some(i64::MAX)).days, None);
+    }
+
+    #[test]
+    fn counts_age_and_short_durations_can_cross_midnight() {
+        let l = licence_at(
+            &json!({"type":"trial","expires_at":"1970-01-02T00:01:00Z"}),
+            86340,
+            86340,
+        )
+        .unwrap();
+        assert!(licence_words(&l).0.contains("less than a day"));
+        let checks = findings(&found(1), None, Some(&l), None, None, 86340);
+        assert!(!checks[0].why.contains("today"));
+        let date = licence_at(
+            &json!({"type":"trial","expires_at":"1970-01-02"}),
+            86340,
+            86340,
+        )
+        .unwrap();
+        assert_eq!(date.days, Some(1));
+        let aged = licence_at(&json!({"type":"trial","days_remaining":1}), 0, 172800).unwrap();
+        assert_eq!(aged.days, Some(-1));
+        let zero = licence_at(&json!({"type":"trial","days_remaining":0}), 0, 1).unwrap();
+        assert_eq!(zero.days, Some(0));
     }
 }
