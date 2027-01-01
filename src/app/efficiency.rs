@@ -140,13 +140,14 @@ fn amount(cpu: bool, x: f64) -> String {
 }
 
 impl KubedogApp {
-    /// A cluster's pods that hold a place on a node, with what they reserve and their use.
-    fn pod_figs(&self, ctx: &str) -> Option<Vec<PodFig>> {
+    /// A cluster's pods that hold a place on a node, with what they reserve and their use; those of the namespaces
+    /// chosen, or of every namespace.
+    fn pod_figs(&self, ctx: &str, every: bool) -> Option<Vec<PodFig>> {
         let pods = self.refs(ctx, Kind::Pods, "")?;
         let m = self.metrics.get(ctx);
         Some(
             pods.into_iter()
-                .filter(|p| self.ns_ok(ops::ns_of(p)) && !p["spec"]["nodeName"].is_null() && !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed")))
+                .filter(|p| (every || self.ns_ok(ops::ns_of(p))) && !p["spec"]["nodeName"].is_null() && !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed")))
                 .map(|p| {
                     let w = podplace::wants(p);
                     let ns = ops::ns_of(p).to_string();
@@ -155,6 +156,22 @@ impl KubedogApp {
                 })
                 .collect(),
         )
+    }
+
+    /// CPU (millicores) and memory (bytes) reserved by the pods of the clusters shown; None when a cluster's pods
+    /// aren't all read, as a part of them would say too little. The namespace choice doesn't count: nodes are whole.
+    pub(super) fn reserved_all(&self) -> Option<(f64, f64)> {
+        let mut sum = (0.0, 0.0);
+        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            if self.some_namespaces(c) || self.missing(c, Kind::Pods).is_some() {
+                return None;
+            }
+            for f in self.pod_figs(c, true)? {
+                sum.0 += f.1;
+                sum.1 += f.2;
+            }
+        }
+        Some(sum)
     }
 
     fn allocatable(&self, ctx: &str) -> Option<(f64, f64)> {
@@ -174,7 +191,7 @@ impl KubedogApp {
         let mut ranked: Vec<Item> = vec![];
         for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
             let partial = self.some_namespaces(c);
-            let figs = self.pod_figs(c);
+            let figs = self.pod_figs(c, false);
             let alloc = self.allocatable(c);
             let metrics_err = self.metrics.get(c).and_then(|m| m.error.clone());
             let title = if multi { format!("{}: CPU and memory", ctx_label(c)) } else { "CPU and memory".to_string() };

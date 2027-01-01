@@ -59,17 +59,18 @@ pub(super) type Page = (View, Option<&'static str>);
 
 /// A dashboard tile: a label, a big number and a hint line.
 pub(super) fn tile(ui: &Ui, r: egui::Rect, label: &str, value: &str, hint: &str, accent: Color32) {
-    tile_on(ui, r, label, value, hint, accent, BG_CARD());
+    tile_on(ui, r, label, value, hint, None, accent, BG_CARD());
 }
 
 /// A tile that opens the page behind its number: lit under the mouse, true when clicked.
-fn tile_link(ui: &Ui, r: egui::Rect, id: egui::Id, label: &str, value: &str, hint: &str, accent: Color32, tip: &str) -> bool {
+fn tile_link(ui: &Ui, r: egui::Rect, id: egui::Id, label: &str, value: &str, hint: &str, more: Option<(&str, Color32)>, accent: Color32, tip: &str) -> bool {
     let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    tile_on(ui, r, label, value, hint, accent, if resp.hovered() { BG_HOVER() } else { BG_CARD() });
+    tile_on(ui, r, label, value, hint, more, accent, if resp.hovered() { BG_HOVER() } else { BG_CARD() });
     resp.on_hover_text(tip).clicked()
 }
 
-fn tile_on(ui: &Ui, r: egui::Rect, label: &str, value: &str, hint: &str, accent: Color32, fill: Color32) {
+/// `more` is a second line under the hint, in its own colour.
+fn tile_on(ui: &Ui, r: egui::Rect, label: &str, value: &str, hint: &str, more: Option<(&str, Color32)>, accent: Color32, fill: Color32) {
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(8), fill);
     p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
@@ -78,7 +79,10 @@ fn tile_on(ui: &Ui, r: egui::Rect, label: &str, value: &str, hint: &str, accent:
     let max = r.width() - 24.0;
     label_at(ui, p, egui::pos2(x, r.top() + r.height() * 0.2), label, 12.0, TEXT_SUBTLE(), max);
     label_at(ui, p, egui::pos2(x, r.top() + r.height() * 0.5), value, 26.0, TEXT_DEFAULT(), max);
-    label_at(ui, p, egui::pos2(x, r.top() + r.height() * 0.81), hint, 11.5, accent, max);
+    label_at(ui, p, egui::pos2(x, r.top() + r.height() * if more.is_some() { 0.74 } else { 0.81 }), hint, 11.5, accent, max);
+    if let Some((text, col)) = more {
+        label_at(ui, p, egui::pos2(x, r.top() + r.height() * 0.89), text, 11.5, col, max);
+    }
 }
 
 /// A line of a list: full width, its own height, lit when it can be clicked.
@@ -423,9 +427,18 @@ impl KubedogApp {
         } else if nodes.is_empty() {
             tiles[0] = ("Nodes ready", "–".into(), "reading…".into(), TEXT_SUBTLE());
         }
+        // What pods reserve, next to what they use: a cluster can be full for the scheduler and hardly busy.
+        let reserved = if refused { None } else { self.reserved_all() };
+        let asked = |i: usize| match (i, reserved) {
+            (3, Some((c, _))) if alloc.0 > 0.0 => Some((c / alloc.0, format!("{:.1} of {:.0} cores", c / 1000.0, alloc.0 / 1000.0))),
+            (4, Some((_, m))) if alloc.1 > 0.0 => Some((m / alloc.1, format!("{} of {}", gib(m), gib(alloc.1)))),
+            _ => None,
+        };
         grid(ui, tiles.len(), u(170.0), u(112.0), 14.0, |ui, i, r| {
             let t = &tiles[i];
-            let tip = match pages[i].0 {
+            let asked = asked(i);
+            let more = asked.as_ref().map(|(f, _)| (format!("{:.0}% reserved", f * 100.0), if *f >= 0.9 { WARNING() } else { TEXT_MUTED() }));
+            let mut tip = match pages[i].0 {
                 // The tile may be too narrow for all of it.
                 View::Resource(Kind::Events) if event_note.is_some() => {
                     format!("Open Events\n{}", event_note.as_deref().unwrap_or_default())
@@ -433,7 +446,10 @@ impl KubedogApp {
                 View::Resource(k) => format!("Open {}", k.label()),
                 _ => "Open the nodes in Grafana's numbers".to_string(),
             };
-            if tile_link(ui, r, egui::Id::new(("dash-tile", i)), t.0, &t.1, &t.2, t.3, &tip) {
+            if let Some((_, of)) = &asked {
+                tip = format!("Reserved by pods (requests): {of}\nA new pod needs room in what isn't reserved, however little is in use.\n{tip}");
+            }
+            if tile_link(ui, r, egui::Id::new(("dash-tile", i)), t.0, &t.1, &t.2, more.as_ref().map(|(s, c)| (s.as_str(), *c)), t.3, &tip) {
                 *open_page = Some(pages[i]);
             }
         });
