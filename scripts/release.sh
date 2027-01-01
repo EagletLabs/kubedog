@@ -286,19 +286,58 @@ codesign -v target/aarch64-apple-darwin/release/kubedog || stop "the Mac build i
 PROGRAMS=(target/aarch64-apple-darwin/release/kubedog target/x86_64-unknown-linux-gnu/release/kubedog
           target/aarch64-unknown-linux-gnu/release/kubedog target/x86_64-pc-windows-gnu/release/kubedog.exe
           target/aarch64-pc-windows-gnullvm/release/kubedog.exe)
-# The home folder, the source folder and /Users/<name>/, each written with slashes, backslashes or underscores.
-machine_paths() {
-    local LC_ALL=C path
-    for path in "$HOME" "$ROOT" "/Users/$USER/"; do
-        printf '%s\n' "$path" "${path//\//\\}" "${path//[^A-Za-z0-9]/_}"
-    done
+machine_path_match() {
+    /usr/bin/perl -MEncode=decode,encode -e '
+        my ($file, $home, $source, $physical, $user) = @ARGV;
+        exit 1 unless length $home;
+        open my $input, "<:raw", $file or exit 1;
+        my @paths = (["home folder", $home], ["source folder", $source], ["user folder", $user]);
+        push @paths, ["source folder (resolved path)", $physical] if $physical ne $source;
+        my @patterns;
+        my $overlap = 0;
+        for my $path (@paths) {
+            my ($label, $slash) = @$path;
+            my ($backslash, $underscore) = ($slash, $slash);
+            $backslash =~ s|/|\\|g;
+            $underscore =~ s/[^A-Za-z0-9]/_/g;
+            for my $form (["slash", $slash], ["backslash", $backslash], ["underscore", $underscore]) {
+                my ($name, $value) = @$form;
+                my $text = decode("UTF-8", $value);
+                for my $encoding ("UTF-8", "UTF-16LE", "UTF-16BE") {
+                    my $bytes = $encoding eq "UTF-8" ? $value : encode($encoding, $text);
+                    push @patterns, [$bytes, "$label, $name form, $encoding", 0];
+                    $overlap = length($bytes) - 1 if length($bytes) - 1 > $overlap;
+                }
+            }
+        }
+
+        # Keep enough bytes between reads to count matches that cross a read boundary.
+        my $data = "";
+        while (1) {
+            my $read = read($input, $data, 1024 * 1024, length($data));
+            exit 1 unless defined $read;
+            my $limit = length($data) - ($read ? $overlap : 0);
+            next if $limit <= 0 && $read;
+            for my $pattern (@patterns) {
+                my $offset = 0;
+                while (($offset = index($data, $pattern->[0], $offset)) >= 0 && $offset < $limit) {
+                    ++$pattern->[2];
+                    ++$offset;
+                }
+            }
+            last unless $read;
+            substr($data, 0, $limit, "");
+        }
+        for my $pattern (@patterns) {
+            print "$pattern->[1], $pattern->[2] occurrence(s)\n" if $pattern->[2];
+        }
+    ' -- "$1" "$HOME" "$ROOT" "$PHYSICAL_ROOT" "/Users/$USER/"
 }
-MACHINE_PATHS="$(machine_paths)"   # made first, so a failure here stops the script
+PHYSICAL_ROOT="$(pwd -P)"
 for p in "${PROGRAMS[@]}" "${HELPERS[@]}"; do
-    # Without the zero bytes, text of two bytes a letter (UTF-16) reads like any other.
-    LC_ALL=C tr -d '\000' < "$p" | LC_ALL=C grep -a -c -F -e "$MACHINE_PATHS" >/dev/null && stop "$p holds a path of this computer"
-    status=("${PIPESTATUS[@]}")
-    [ "${status[*]}" = "0 1" ] || stop "Could not check $p for this computer's paths"
+    artifact="${p#"$ROOT"/}"
+    [ -f "$p" ] && matches="$(machine_path_match "$p")" || stop "Could not check $artifact for this computer's paths"
+    [ -z "$matches" ] || stop "$artifact holds paths of this computer:"$'\n'"$matches"
     if [ -s plans/never-publish.txt ]; then
         # The public project name overlaps a private name. Mask only the approved
         # branding, keeping the rest of each string available to the scanner.
