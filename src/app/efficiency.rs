@@ -135,6 +135,11 @@ pub(super) fn no_day_words(state: &DayState) -> &'static str {
     }
 }
 
+/// Whether a pod takes room on a node: it's placed on one and isn't over.
+fn holds_place(p: &Value) -> bool {
+    !p["spec"]["nodeName"].is_null() && !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))
+}
+
 fn amount(cpu: bool, x: f64) -> String {
     if cpu { hive::cores(x) } else { gib(x) }
 }
@@ -146,7 +151,7 @@ impl KubedogApp {
         let m = self.metrics.get(ctx);
         Some(
             pods.into_iter()
-                .filter(|p| self.ns_ok(ops::ns_of(p)) && !p["spec"]["nodeName"].is_null() && !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed")))
+                .filter(|p| self.ns_ok(ops::ns_of(p)) && holds_place(p))
                 .map(|p| {
                     let w = podplace::wants(p);
                     let ns = ops::ns_of(p).to_string();
@@ -155,6 +160,30 @@ impl KubedogApp {
                 })
                 .collect(),
         )
+    }
+
+    /// CPU (millicores) and memory (bytes) reserved by a cluster's pods that hold a place on a node, in every
+    /// namespace that was read.
+    pub(super) fn reserved(&self, ctx: &str) -> Option<(f64, f64)> {
+        let pods = self.refs(ctx, Kind::Pods, "")?;
+        Some(pods.into_iter().filter(|p| holds_place(p)).map(podplace::wants).fold((0.0, 0.0), |s, w| (s.0 + w.get("cpu").unwrap_or(&0.0), s.1 + w.get("memory").unwrap_or(&0.0))))
+    }
+
+    /// What's reserved in the clusters shown, to set against what all their nodes can give; None unless every one of
+    /// them has its nodes and all its pods read, as a part of either gives a wrong share. The namespace choice
+    /// doesn't count: nodes are whole.
+    pub(super) fn reserved_all(&self) -> Option<(f64, f64)> {
+        let mut sum = (0.0, 0.0);
+        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            // Read namespace by namespace, it's never known to be all of them.
+            let in_parts = self.lists.get(&Self::list_key(c, Kind::Pods)).is_some_and(|l| l.by_ns.is_some());
+            if in_parts || self.some_namespaces(c) || self.unread(c, Kind::Pods).is_some() || self.allocatable(c).is_none() {
+                return None;
+            }
+            let r = self.reserved(c)?;
+            sum = (sum.0 + r.0, sum.1 + r.1);
+        }
+        Some(sum)
     }
 
     fn allocatable(&self, ctx: &str) -> Option<(f64, f64)> {
@@ -316,6 +345,188 @@ fn stacked(ui: &mut Ui, label: &str, s: &Split, cpu: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn node(cpu: &str, mem: &str) -> Value {
+        json!({"metadata": {"name": "n1"}, "spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}], "allocatable": {"cpu": cpu, "memory": mem}}})
+    }
+
+    fn pod(name: &str, cpu: &str, mem: &str) -> Value {
+        json!({"metadata": {"name": name, "namespace": "shop"}, "spec": {"nodeName": "n1", "containers": [{"name": "app", "resources": {"requests": {"cpu": cpu, "memory": mem}}}]}, "status": {"phase": "Running"}})
+    }
+
+    fn put(a: &mut KubedogApp, c: &str, k: Kind, items: Vec<Value>, error: Option<&str>) {
+        let rows = items.iter().map(|o| make_row(k, o)).collect();
+        a.lists.insert(KubedogApp::list_key(c, k), ListState { gen: 1, items, rows, fetched: Some(Instant::now()), error: error.map(String::from), ..Default::default() });
+    }
+
+    /// Clusters of one node (4 cores, 8Gi), half of it reserved by one pod.
+    fn half(cs: &[&str]) -> KubedogApp {
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        for c in cs {
+            a.active.push(c.to_string());
+            put(&mut a, c, Kind::Nodes, vec![node("4", "8Gi")], None);
+            put(&mut a, c, Kind::Pods, vec![pod("web-1", "2", "4Gi")], None);
+        }
+        a
+    }
+
+    /// The "N% reserved" lines on the overview's tiles, and whether each is amber.
+    fn reserved_lines(a: &KubedogApp) -> Vec<(String, bool)> {
+        let ctx = a.egui_ctx.clone();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            a.cluster_dashboard(ui, &mut None, &mut None);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().ends_with("% reserved") => Some((t.galley.text().to_string(), t.galley.job.sections[0].format.color == WARNING())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn says(a: &KubedogApp, cpu: &str, mem: &str) {
+        assert_eq!(reserved_lines(a).into_iter().map(|l| l.0).collect::<Vec<_>>(), vec![format!("{cpu}% reserved"), format!("{mem}% reserved")]);
+    }
+
+    fn silent(a: &KubedogApp) {
+        assert_eq!(reserved_lines(a), vec![]);
+    }
+
+    #[test]
+    fn reserved_counts_what_holds_a_place() {
+        says(&half(&["east"]), "50", "50");
+        says(&half(&["east", "west"]), "50", "50");
+        let mut a = half(&["east"]);
+        // Nodes are whole, whatever namespace is chosen.
+        a.ns_filter = Some("other".into());
+        says(&a, "50", "50");
+        // A pod without a node and one that's done hold no place.
+        let mut waits = pod("web-2", "1", "1Gi");
+        waits["spec"].as_object_mut().unwrap().remove("nodeName");
+        let mut done = pod("job-1", "1", "1Gi");
+        done["status"]["phase"] = json!("Succeeded");
+        put(&mut a, "east", Kind::Pods, vec![pod("web-1", "2", "9Gi"), waits, done], None);
+        says(&a, "50", "112");
+        put(&mut a, "east", Kind::Pods, vec![], None);
+        says(&a, "0", "0");
+    }
+
+    #[test]
+    fn reserved_needs_the_nodes_of_every_cluster_shown() {
+        for error in [Some("Error from server (Forbidden): nodes is forbidden"), Some("Unable to connect to the server: i/o timeout"), None] {
+            let mut a = half(&["east", "west"]);
+            match error {
+                Some(_) => put(&mut a, "west", Kind::Nodes, vec![], error),
+                None => {
+                    a.lists.remove(&KubedogApp::list_key("west", Kind::Nodes));
+                }
+            }
+            silent(&a);
+            // Only the cluster that's known is shown.
+            a.ns_ctx = Some("east".into());
+            says(&a, "50", "50");
+        }
+        // A later read that failed keeps the nodes there were.
+        let mut a = half(&["east", "west"]);
+        put(&mut a, "west", Kind::Nodes, vec![node("4", "8Gi")], Some("i/o timeout"));
+        says(&a, "50", "50");
+    }
+
+    #[test]
+    fn reserved_needs_all_pods() {
+        let mut a = half(&["east"]);
+        for error in ["Unable to connect to the server: i/o timeout", "Error from server (Forbidden): pods is forbidden"] {
+            put(&mut a, "east", Kind::Pods, vec![], Some(error));
+            silent(&a);
+        }
+        a.lists.remove(&KubedogApp::list_key("east", Kind::Pods));
+        silent(&a);
+        // Namespaces listed for the cluster.
+        let mut a = half(&["east"]);
+        a.prefs.ctx_namespaces.insert("east".into(), vec!["shop".into()]);
+        silent(&a);
+    }
+
+    /// Read namespace by namespace, while it isn't known whether the account may read all.
+    #[test]
+    fn reserved_needs_every_namespace() {
+        let mut a = half(&["east"]);
+        a.lists.get_mut(&KubedogApp::list_key("east", Kind::Pods)).unwrap().by_ns = Some(NsRead { names: vec!["shop".into(), "closed".into()], failed: vec![("closed".into(), "Forbidden".into())], own_only: false });
+        silent(&a);
+    }
+
+    #[test]
+    fn reserved_is_amber_from_what_it_says() {
+        for (cpu, line, amber) in [("3579m", "89% reserved", false), ("3580m", "90% reserved", true), ("3600m", "90% reserved", true)] {
+            let mut a = half(&["east"]);
+            put(&mut a, "east", Kind::Pods, vec![pod("web-1", cpu, "1Gi")], None);
+            assert_eq!(reserved_lines(&a)[0], (line.to_string(), amber), "{cpu}");
+        }
+    }
+
+    /// "Requests / Allocatable", lower on the same page, adds up the same: a sidecar counts, a pod without a node
+    /// doesn't.
+    #[test]
+    fn the_card_says_the_same_as_the_tiles() {
+        let mut a = half(&["east"]);
+        let mut side = pod("web-1", "1", "1Gi");
+        side["spec"]["initContainers"] = json!([{"name": "mesh", "restartPolicy": "Always", "resources": {"requests": {"cpu": "1", "memory": "1Gi"}}}]);
+        let mut waits = pod("web-2", "500m", "512Mi");
+        waits["spec"].as_object_mut().unwrap().remove("nodeName");
+        put(&mut a, "east", Kind::Pods, vec![side, waits], None);
+        says(&a, "50", "25");
+        let ctx = a.egui_ctx.clone();
+        let mut texts = vec![];
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 3000.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| a.cluster_overview(ui));
+            out.textures_delta.clear();
+            texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect();
+        }
+        let gi = 1073741824.0;
+        for want in ["2.0 / 4.0".to_string(), format!("{} / {}", gib(2.0 * gi), gib(8.0 * gi))] {
+            assert!(texts.contains(&want), "no {want} in {texts:?}");
+        }
+    }
+
+    /// As the app reads it, through a stand-in kubectl: pods that time out, and pods that can only be read in one of
+    /// two namespaces while the question what the account may do got no answer.
+    #[cfg(unix)]
+    #[test]
+    fn reserved_through_a_stand_in_kubectl() {
+        use std::os::unix::fs::PermissionsExt;
+        let (n, p) = (node("4", "8Gi"), pod("web-1", "2", "4Gi"));
+        let refused = "echo 'Error from server (Forbidden): pods is forbidden' >&2; exit 1";
+        let each = format!("case \"$* \" in *'-n shop '*) echo '{{\"items\":[{p}]}}';; *) {refused};; esac");
+        let cases = [
+            ("all", "echo yes", format!("echo '{{\"items\":[{p}]}}'"), true),
+            ("slow", "echo yes", "echo 'Unable to connect to the server: i/o timeout' >&2; exit 1".to_string(), false),
+            ("part", "echo 'i/o timeout' >&2; exit 1", each, false),
+        ];
+        for (what, may, pods, known) in cases {
+            let path = std::env::temp_dir().join(format!("kubedog-reserved-{what}-{}", std::process::id()));
+            std::fs::write(&path, format!("#!/bin/sh\ncase \"$* \" in\n *'auth can-i'*) {may};;\n *'get namespaces '*) echo '{{\"items\":[{{\"metadata\":{{\"name\":\"shop\"}}}},{{\"metadata\":{{\"name\":\"closed\"}}}}]}}';;\n *'get nodes '*) echo '{{\"items\":[{n}]}}';;\n *'get pods '*) {pods};;\n *) echo '{{\"items\":[]}}';;\nesac\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+            a.kubectl.bin = Some(path.clone());
+            a.active.push("east".into());
+            for k in [Kind::Nodes, Kind::Pods] {
+                a.fetch_list("east", k);
+                let began = Instant::now();
+                while a.lists[&KubedogApp::list_key("east", k)].loading {
+                    assert!(began.elapsed() < Duration::from_secs(20), "{what}");
+                    std::thread::sleep(Duration::from_millis(5));
+                    a.handle_messages();
+                }
+            }
+            let _ = std::fs::remove_file(&path);
+            if known { says(&a, "50", "50") } else { silent(&a) }
+        }
+    }
 
     #[test]
     fn three_ways() {

@@ -46,6 +46,9 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Overviews that lead on:** a click on a health bar or an "At a glance" tile opens the list behind it.
   Pod, deployment and warning counts follow the selected namespaces. CPU and memory open the nodes with
   the busiest first, warnings open Events with the warnings first.
+  Under what's in use, the CPU and memory tiles say how much of the nodes is reserved by pods (their requests), in
+  every namespace, amber from 90%; hover for the amounts. It's left out when the nodes or all the pods of any
+  cluster shown aren't read. "Requests / Allocatable" under Resource Usage is the same sum per cluster.
   An empty Events list shows no warnings once loaded. The overview says when Events are still loading,
   and names the namespaces or clusters whose Events were refused or couldn't be read.
   The order applies even when the column is hidden. Tiles based on Grafana open its list of nodes.
