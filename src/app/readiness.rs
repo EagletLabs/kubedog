@@ -1,6 +1,7 @@
 //! Readiness: before an upgrade, before a drain, what expires, what's wasted, and old config. Everything is read;
 //! what can be changed from here goes through the lock. (Who may do what, and what's unsafe, are in Security.)
 
+use super::efficiency::{asks_of, limit_of, list, request_question, too_little, DayBook, PodUse, Want};
 use super::face::{many, Face, Fact, Side};
 use super::incident::{chip_button, tab_strip};
 use super::ops::{ns_of, obj, table, text, worst_first, Item};
@@ -194,6 +195,60 @@ pub(super) fn unsafe_bits(p: &Value) -> Vec<(u32, String)> {
     v
 }
 
+/// New requests to set: for what, the command, and the question before it.
+type Apply = (Selected, Vec<String>, String);
+
+/// A workload whose requests could change: its weight in the order, its cells, and what to set when that's known.
+type Resize = (f64, Item, Option<Apply>);
+
+/// The words of a table of those: `what` goes before the second column, `none` is for when there are none, `note`
+/// comes last.
+struct Words<'a> {
+    title: String,
+    sub: &'a str,
+    what: &'a str,
+    none: String,
+    note: String,
+}
+
+/// The pods of a cluster that aren't over, by the workload that made them, gone through once: with many workloads and
+/// many pods, going through all pods for each is slow.
+struct PodsBy<'a> {
+    uid: HashMap<&'a str, Vec<&'a Value>>,
+    /// A deployment's (namespace, name), when the replica sets between them aren't read.
+    name: HashMap<(&'a str, &'a str), Vec<&'a Value>>,
+}
+
+impl<'a> PodsBy<'a> {
+    fn new(pods: Vec<&'a Value>, sets: Option<Vec<&'a Value>>) -> Self {
+        fn owners(o: &Value) -> impl Iterator<Item = &str> {
+            o["metadata"]["ownerReferences"].as_array().into_iter().flatten().filter_map(|r| r["uid"].as_str()).filter(|u| !u.is_empty())
+        }
+        let by_name = sets.is_none();
+        let above: HashMap<&str, &str> = sets.into_iter().flatten().filter_map(|s| Some((s["metadata"]["uid"].as_str()?, owners(s).next()?))).collect();
+        let mut out = PodsBy { uid: HashMap::new(), name: HashMap::new() };
+        for p in pods.into_iter().filter(|p| !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))) {
+            for u in owners(p) {
+                out.uid.entry(above.get(u).copied().unwrap_or(u)).or_default().push(p);
+            }
+            let r = &p["metadata"]["ownerReferences"][0];
+            if let (true, true, Some((n, _))) = (by_name, r["kind"] == "ReplicaSet", r["name"].as_str().and_then(|n| n.rsplit_once('-'))) {
+                out.name.entry((ns_of(p), n)).or_default().push(p);
+            }
+        }
+        // The newest last.
+        for l in out.uid.values_mut().chain(out.name.values_mut()) {
+            l.sort_by(|a, b| a["metadata"]["creationTimestamp"].as_str().cmp(&b["metadata"]["creationTimestamp"].as_str()));
+        }
+        out
+    }
+
+    fn of(&self, kind: Kind, o: &'a Value) -> &[&'a Value] {
+        let by_uid = self.uid.get(o["metadata"]["uid"].as_str().unwrap_or(""));
+        by_uid.or_else(|| self.name.get(&(ns_of(o), name_of(o))).filter(|_| kind == Kind::Deployments)).map(|l| l.as_slice()).unwrap_or_default()
+    }
+}
+
 /// A round figure with half as much again on top: (cpu m, memory Mi).
 pub(super) fn suggest(cpu: f64, mem: f64) -> (i64, i64) {
     let c = ((cpu * 1.5 / 10.0).ceil() * 10.0).max(10.0) as i64;
@@ -296,6 +351,20 @@ impl KubedogApp {
 
     pub(super) fn not_read(&self, kinds: &[Kind]) -> Vec<String> {
         let mut v: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).flat_map(|c| kinds.iter().filter_map(|k| self.missing(c, *k))).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// As `not_read`, with lists whose reading failed and those that couldn't be read in every namespace chosen.
+    pub(super) fn not_known(&self, kinds: &[Kind]) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            for k in kinds {
+                let failed = || self.lists.get(&Self::list_key(c, *k)).and_then(|l| l.by_ns.as_ref()).map_or(0, |b| b.failed.iter().filter(|f| self.ns_ok(&f.0)).count());
+                v.extend(self.unread(c, *k).or_else(|| Some(failed()).filter(|n| *n > 0).map(|n| format!("{} couldn't be read in {}", k.label(), many(n as i64, "namespace")))));
+            }
+        }
         v.sort();
         v.dedup();
         v
@@ -602,46 +671,131 @@ impl KubedogApp {
         go
     }
 
+    /// Workloads with what they ask for, their peak and a request to set, with Copy and Apply (in `act`) where there
+    /// is one.
+    fn request_rows(&self, ui: &mut Ui, words: &Words, rows: &[Resize], act: &mut Option<Apply>) -> Option<Go> {
+        let what = words.what;
+        let q = self.search_words();
+        let mut go = None;
+        card(ui, |ui| {
+            panel(ui, &words.title, words.sub);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if rows.is_empty() {
+                said(ui, &words.none, TEXT_SUBTLE());
+            }
+            for (_, it, args) in rows.iter().filter(|s| q.is_empty() || s.1.cells[0].to_lowercase().contains(&q)).take(60) {
+                let (r, resp) = dash::line(ui, u(32.0), true);
+                let w = r.width() - u(190.0);
+                for (i, (x, wd)) in [(0.0, 0.25), (0.26, 0.2), (0.47, 0.2), (0.68, 0.17), (0.86, 0.14)].iter().enumerate() {
+                    let pre = ["", what, "asks ", "peak ", ""][i];
+                    // Without buttons, the last column has their room too.
+                    let room = if i == 4 && args.is_none() { r.right() - (r.left() + w * x) } else { w * wd - 8.0 };
+                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + w * x, r.center().y), &format!("{pre}{}", it.cells[i]), if i == 0 { 13.0 } else { 12.0 }, if i == 0 { PRIMARY_TEXT() } else { TEXT_MUTED() }, room);
+                }
+                if resp.on_hover_text(format!("{}\n{what}{}\nasks {}\npeak {}\nfrom {}", it.cells[0], it.cells[1], it.cells[2], it.cells[3], it.cells[5])).clicked() {
+                    go = it.go.clone();
+                }
+                if let Some(set) = args {
+                    let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(184.0), r.top() + 3.0), egui::vec2(u(184.0), u(26.0)));
+                    let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(b).layout(Layout::right_to_left(Align::Center)));
+                    if button(&mut ui2, "Apply", false, false) {
+                        *act = Some(set.clone());
+                    }
+                    if button(&mut ui2, "Copy", false, false) {
+                        ui2.ctx().copy_text(format!("kubectl {}", set.1.iter().map(|x| if x.contains(' ') { sh_quote(x) } else { x.clone() }).collect::<Vec<_>>().join(" ")));
+                    }
+                }
+            }
+            if !words.note.is_empty() {
+                ui.add_space(4.0);
+                said(ui, &words.note, TEXT_SUBTLE());
+            }
+        });
+        go
+    }
+
     fn waste(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
         let now = kube::now_secs();
-        let mut sizes: Vec<(f64, Item, Option<(Selected, Vec<String>)>)> = vec![];
+        let mut sizes: Vec<Resize> = vec![];
+        let mut little: Vec<Resize> = vec![];
         let mut idle: Vec<Item> = vec![];
+        // Workloads whose use of CPU above their request can't be judged.
+        let mut no_cpu = 0;
         let (mut free_cpu, mut free_mem, mut free_disk) = (0.0, 0.0, 0.0);
         for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
             let pre = if self.active.len() > 1 { format!("{} · ", ctx_label(c)) } else { String::new() };
             let m = self.metrics.get(c);
-            for k in [Kind::Deployments, Kind::StatefulSets] {
+            let book = DayBook::new(self.grafana_day_state(c));
+            let sets = if self.unread(c, Kind::ReplicaSets).is_none() { self.refs(c, Kind::ReplicaSets, "") } else { None };
+            let by = PodsBy::new(self.refs(c, Kind::Pods, "").unwrap_or_default(), sets);
+            for k in [Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets] {
                 for o in self.refs(c, k, "").unwrap_or_default().into_iter().filter(|o| self.ns_ok(ns_of(o))) {
                     let s = Selected { ctx: c.clone(), kind: k, ns: ns_of(o).into(), name: name_of(o).into() };
-                    let cs = workload::pod_spec(k, o)["containers"].as_array().cloned().unwrap_or_default();
+                    let template = workload::pod_spec(k, o);
+                    let cs = list(&template["containers"]);
                     let req = cs.iter().map(pod::asks).fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.2));
-                    if req.0 <= 0.0 && req.1 <= 0.0 {
-                        continue;
-                    }
+                    let one = cs.len() == 1;
+                    let cname = cs.first().and_then(|c| c["name"].as_str()).unwrap_or("");
                     // Its busiest pod, over what Kubedog has seen.
-                    let pods = self.pods_of(&s, o).unwrap_or_default();
+                    let pods = by.of(k, o);
+                    let mut each: Vec<PodUse> = vec![];
                     let mut peak = (0.0f64, 0.0f64);
                     let mut reads = 0;
-                    for p in &pods {
+                    for p in pods {
                         let key = (ns_of(p).to_string(), name_of(p).to_string());
+                        let mut live: Option<(f64, f64)> = None;
+                        let mut see = |x: (f64, f64)| live = Some(live.map_or(x, |l| (l.0.max(x.0), l.1.max(x.1))));
                         if let Some(h) = m.and_then(|m| m.pod_hist.get(&key)) {
                             reads = reads.max(h.len());
                             for (_, a, b) in h {
-                                peak = (peak.0.max(*a as f64), peak.1.max(*b as f64));
+                                see((*a as f64, *b as f64));
                             }
                         }
                         if let Some(x) = m.and_then(|m| m.pods.get(&key)) {
+                            see(*x);
+                        }
+                        if let Some(x) = live {
                             peak = (peak.0.max(x.0), peak.1.max(x.1));
                         }
+                        each.push(PodUse { asks: asks_of(template, p), live, day: if one { book.of_pod(ns_of(p), name_of(p), cname) } else { None } });
                     }
-                    let one = cs.len() == 1;
                     // A request is suggested only from a whole day of history.
-                    let day = if one { self.day_suggestion(c, k, ns_of(o), name_of(o), cs[0]["name"].as_str().unwrap_or(""), now) } else { Err("several containers".into()) };
+                    let day = if one { book.of(k, ns_of(o), name_of(o), cname, now) } else { Err("several containers".into()) };
                     if let Ok(d) = &day {
                         peak = (peak.0.max(d.0), peak.1.max(d.1));
                     }
-                    if peak.1 <= 0.0 {
+                    let on_delete = k != Kind::Deployments && o["spec"]["updateStrategy"]["type"] == "OnDelete";
+                    let set = |w: &Want, raise: bool| -> Apply {
+                        let a: Vec<String> = ["--context", c, "-n", ns_of(o), "set", "resources", &format!("{}/{}", k.resource(), name_of(o)), "-c", cname, &w.arg()].iter().map(|x| x.to_string()).collect();
+                        (s.clone(), a, request_question(k, name_of(o), &w.words(), on_delete, raise))
+                    };
+                    let title = format!("{pre}{}/{}", ns_of(o), name_of(o));
+                    let pair = |x: (f64, f64)| format!("{} CPU, {}", hive::cores(x.0), gib(x.1));
+                    let several = matches!(&day, Err(e) if e == "several containers");
+                    let no_day = || if several { "several containers".to_string() } else { "needs a day of history from Prometheus".into() };
+                    let from = match &day { Ok(_) => "the past day in Prometheus".into(), Err(_) if several => many(reads as i64, "reading"), Err(e) => format!("{}; no suggestion: {e}", many(reads as i64, "reading")) };
+                    // Requests on the pod as a whole are what counts then; what to set on a container isn't known.
+                    let at_once = each.iter().any(|p| p.asks.at_once != (0.0, 0.0)) || pod::asks(template) != (0.0, 0.0, 0.0, 0.0);
+                    // Too little: a container is judged by its own day; without one, the whole pod by what was read.
+                    let own_day = day.as_ref().ok().copied().filter(|_| !at_once);
+                    if own_day.is_none() && each.last().is_some_and(|p| p.asks.all().0 > 0.0) {
+                        no_cpu += 1;
+                    }
+                    let limit = cs.first().map(|c| limit_of(c, pods)).unwrap_or_default();
+                    if let Some(x) = too_little(&each, own_day, limit) {
+                        let to = match &x.want { _ if at_once => "set on the pod as a whole".into(), Some(w) if w.is_none() => x.stuck.into(), Some(w) => w.words(), None => no_day() };
+                        let asks = match (x.asks.0 > 0.0, x.asks.1 > 0.0) { (true, true) => pair(x.asks), (true, false) => format!("{} CPU", hive::cores(x.asks.0)), (false, true) => gib(x.asks.1), _ => "nothing".into() };
+                        let used = x.used.filter(|u| u.1 > 0.0).map_or("not read".into(), pair);
+                        // Without a day, the figures are those of all that runs in the pod.
+                        let more = pods.last().map_or(0, |p| list(&p["spec"]["containers"]).len()) > cs.len();
+                        let from = if at_once { format!("{}; no suggestion: its requests are set on the pod as a whole", many(reads as i64, "reading")) } else if own_day.is_none() && more { format!("{from}; with the containers added to its pods") } else { from.clone() };
+                        little.push((x.gap.1 + x.gap.0 * 1_000_000.0, Item::new(Tone::Warning, vec![title.clone(), x.why, asks, used, to, from]).go(Some(Go::Object(s.clone()))), x.want.filter(|w| !w.is_none()).map(|w| set(&w, true))));
+                    }
+                    if at_once {
+                        continue;
+                    }
+                    if peak.1 <= 0.0 || (req.0 <= 0.0 && req.1 <= 0.0) {
                         continue;
                     }
                     let (sc, sm) = match &day { Ok(d) => suggest(d.0, d.1), Err(_) => suggest(peak.0, peak.1) };
@@ -651,13 +805,10 @@ impl KubedogApp {
                     }
                     free_cpu += save.0;
                     free_mem += save.1;
-                    let args = day.is_ok().then(|| {
-                        let ask_c = if req.0 > sc as f64 { format!("cpu={sc}m") } else { format!("cpu={}m", req.0 as i64) };
-                        let ask_m = if req.1 > sm as f64 * 1048576.0 { format!("memory={sm}Mi") } else { format!("memory={}Mi", (req.1 / 1048576.0) as i64) };
-                        let a: Vec<String> = ["--context", c, "-n", ns_of(o), "set", "resources", &format!("{}/{}", k.resource(), name_of(o)), "-c", cs[0]["name"].as_str().unwrap_or(""), &format!("--requests={ask_c},{ask_m}")].iter().map(|x| x.to_string()).collect();
-                        (s.clone(), a)
-                    });
-                    sizes.push((save.1 + save.0 * 1_000_000.0, Item::new(Tone::Warning, vec![format!("{pre}{}/{}", ns_of(o), name_of(o)), format!("{} CPU, {}", hive::cores(save.0), gib(save.1)), format!("{} CPU, {}", hive::cores(req.0), gib(req.1)), format!("{} CPU, {}", hive::cores(peak.0), gib(peak.1)), match &day { Ok(_) => format!("{sc}m, {sm}Mi"), Err(e) if e == "several containers" => e.clone(), Err(_) => "needs a day of history from Prometheus".into() }, match &day { Ok(_) => "the past day in Prometheus".into(), Err(e) if e == "several containers" => many(reads as i64, "reading"), Err(e) => format!("{}; no suggestion: {e}", many(reads as i64, "reading")) }]).go(Some(Go::Object(s))), args));
+                    let want = Want::less(req, (sc, sm));
+                    let to = if day.is_ok() { want.words() } else { no_day() };
+                    let args = day.is_ok().then(|| set(&want, false));
+                    sizes.push((save.1 + save.0 * 1_000_000.0, Item::new(Tone::Warning, vec![title, pair(save), pair(req), pair(peak), to, from]).go(Some(Go::Object(s.clone()))), args));
                 }
             }
             // Disks nothing mounts.
@@ -674,7 +825,7 @@ impl KubedogApp {
                 }
             }
             let has = |k: Kind, ns: &str, n: &str| used.contains(&(format!("{k:?}|{ns}"), n.to_string()));
-            let full = self.missing(c, Kind::Pods).is_none() && self.missing(c, Kind::Deployments).is_none() && self.missing(c, Kind::StatefulSets).is_none() && self.missing(c, Kind::DaemonSets).is_none() && self.missing(c, Kind::CronJobs).is_none();
+            let full = [Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs].iter().all(|k| self.unread(c, *k).is_none());
             let old = |o: &Value| now - pod::time_of(&o["metadata"]["creationTimestamp"]).unwrap_or(now) > 86400;
             if full {
                 for p in self.refs(c, Kind::PersistentVolumeClaims, "").unwrap_or_default().into_iter().filter(|p| self.ns_ok(ns_of(p)) && old(p)) {
@@ -736,53 +887,42 @@ impl KubedogApp {
                 }
             }
         }
-        sizes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cells.cmp(&b.1.cells)));
-        let gone = self.not_read(&[Kind::Pods, Kind::Deployments, Kind::PersistentVolumeClaims, Kind::ConfigMaps]);
-        face::show(ui, &Face { tone: if sizes.is_empty() && idle.is_empty() { Tone::Success } else { Tone::Info }, head: format!("{} CPU, {} memory and {} disk could be freed", hive::cores(free_cpu), gib(free_mem), gib(free_disk)), sub: "requests from the past day in Prometheus where Kubedog can read one, else from the highest use it has seen, with half as much again on top".into(), notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![Fact::new("Ask for too much", sizes.len().to_string()), Fact::new("Seem unused", idle.len().to_string())] }, Side::None);
+        for l in [&mut sizes, &mut little] {
+            l.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cells.cmp(&b.1.cells)));
+        }
+        let gone = self.not_known(&[Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::PersistentVolumeClaims, Kind::ConfigMaps]);
+        face::show(ui, &Face { tone: if gone.is_empty() && sizes.is_empty() && little.is_empty() && idle.is_empty() { Tone::Success } else { Tone::Info }, head: format!("{} CPU, {} memory and {} disk could be freed", hive::cores(free_cpu), gib(free_mem), gib(free_disk)), sub: "requests from the past day in Prometheus where Kubedog can read one, else from the highest use it has seen, with half as much again on top".into(), notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![Fact::new("Ask for too much", sizes.len().to_string()), Fact::new("Ask for too little", little.len().to_string()), Fact::new("Seem unused", idle.len().to_string())] }, Side::None);
         ui.add_space(10.0);
         go = self.efficiency_top(ui).or(go);
         // Requests, with a button each.
-        let q = self.search_words();
-        let mut act: Option<(Selected, Vec<String>, String)> = None;
-        card(ui, |ui| {
-            panel(ui, &format!("Ask for more than they use ({})", sizes.len()), "a request is suggested only from a whole day of history in Prometheus; Apply asks first, pods are replaced one by one, and Git may put the old ones back");
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if sizes.is_empty() {
-                said(ui, "None, or no usage read yet.", TEXT_SUBTLE());
-            }
-            for (_, it, args) in sizes.iter().filter(|s| q.is_empty() || s.1.cells[0].to_lowercase().contains(&q)).take(60) {
-                let (r, resp) = dash::line(ui, u(32.0), true);
-                let w = r.width() - u(190.0);
-                for (i, (x, wd)) in [(0.0, 0.32), (0.33, 0.2), (0.54, 0.17), (0.72, 0.15), (0.88, 0.12)].iter().enumerate() {
-                    let pre = ["", "frees ", "asks ", "peak ", ""][i];
-                    // Without buttons, the last column has their room too.
-                    let room = if i == 4 && args.is_none() { r.right() - (r.left() + w * x) } else { w * wd - 8.0 };
-                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + w * x, r.center().y), &format!("{pre}{}", it.cells[i]), if i == 0 { 13.0 } else { 12.0 }, if i == 0 { PRIMARY_TEXT() } else { TEXT_MUTED() }, room);
-                }
-                if resp.on_hover_text(format!("{}\nfrom {}", it.cells[0], it.cells[5])).clicked() {
-                    go = it.go.clone();
-                }
-                if let Some((s, a)) = args {
-                    let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(184.0), r.top() + 3.0), egui::vec2(u(184.0), u(26.0)));
-                    let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(b).layout(Layout::right_to_left(Align::Center)));
-                    if button(&mut ui2, "Apply", false, false) {
-                        act = Some((s.clone(), a.clone(), it.cells[4].clone()));
-                    }
-                    if button(&mut ui2, "Copy", false, false) {
-                        ui2.ctx().copy_text(format!("kubectl {}", a.iter().map(|x| if x.contains(' ') { sh_quote(x) } else { x.clone() }).collect::<Vec<_>>().join(" ")));
-                    }
-                }
-            }
-        });
+        let mut act: Option<Apply> = None;
+        let unread = self.not_known(&[Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets]);
+        let none = |known: &str| if unread.is_empty() { known.to_string() } else { format!("Not known: {}.", unread.join("; ")) };
+        let words = Words {
+            title: format!("Ask for more than they use ({})", sizes.len()),
+            sub: "a request is suggested only from a whole day of history in Prometheus; Apply asks first, pods are replaced one by one, and Git may put the old ones back",
+            what: "frees ",
+            none: none("None, or no usage read yet."),
+            note: String::new(),
+        };
+        go = self.request_rows(ui, &words, &sizes, &mut act).or(go);
+        ui.add_space(10.0);
+        let words = Words {
+            title: format!("Ask for less than they use ({})", little.len()),
+            sub: "the scheduler leaves them too little room, and they're among the first to go when a node runs short of memory; Apply asks first, and Git may put the old ones back",
+            what: "",
+            none: none(if no_cpu > 0 { "None by memory, or no usage read yet." } else { "None, or no usage read yet." }),
+            note: if no_cpu > 0 { format!("CPU above the request isn't judged for {}: that takes a whole day of history in Prometheus, and one container with requests of its own.", many(no_cpu, "workload")) } else { String::new() },
+        };
+        go = self.request_rows(ui, &words, &little, &mut act).or(go);
         self.day_note(ui);
-        if let Some((s, a, w)) = act {
-            let body = format!("Set the requests of {} “{}” to {w}? Its pods are replaced.", s.kind.singular(), s.name);
+        if let Some((s, a, body)) = act {
             self.request(Action::Run { sel: s.clone(), args: a, what: format!("New requests for {}", s.name) }, "New requests".into(), body, "Apply", false);
         }
         ui.add_space(12.0);
         let mut idle = self.op_filter(idle);
         worst_first(&mut idle);
-        go = table(ui, &format!("Seem unused ({})", idle.len()), "look before you delete: programs may read them through the API", &[("What", 0.42), ("Why", 0.26), ("Kind", 0.14), ("Size", 0.09), ("Age", 0.09)], &idle, 200, "None.").or(go);
+        go = table(ui, &format!("Seem unused ({})", idle.len()), "look before you delete: programs may read them through the API", &[("What", 0.42), ("Why", 0.26), ("Kind", 0.14), ("Size", 0.09), ("Age", 0.09)], &idle, 200, if gone.is_empty() { "None." } else { "None in what was read." }).or(go);
         go
     }
 }
@@ -852,5 +992,320 @@ mod tests {
         assert_eq!(suggest(0.5, 1.0), (10, 32));
         let m = old_apis("x 1\napiserver_requested_deprecated_apis{group=\"policy\",removed_release=\"1.25\",resource=\"podsecuritypolicies\",subresource=\"\",version=\"v1beta1\"} 1\n");
         assert_eq!((m[0]["removed"].as_str(), m[0]["version"].as_str()), (Some("1.25"), Some("policy/v1beta1")));
+    }
+}
+
+#[cfg(test)]
+mod too_little_page {
+    //! The Efficiency page drawn with made-up data, and Apply clicked on it.
+    use super::*;
+    use crate::app::grafana::DayRow;
+    use serde_json::json;
+    const MI: f64 = 1048576.0;
+    const C: &str = "shop-cluster";
+
+    fn put(a: &mut KubedogApp, k: Kind, items: Vec<Value>) {
+        a.lists.insert(KubedogApp::list_key(C, k), ListState { gen: 1, items, fetched: Some(Instant::now()), ..Default::default() });
+    }
+    fn app() -> (egui::Context, KubedogApp) {
+        let ctx = egui::Context::default();
+        let mut a = KubedogApp::new(ctx.clone(), Some("none".into()));
+        a.screenshot = None;
+        a.active = vec![C.into()];
+        for k in [Kind::Nodes, Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::Jobs, Kind::ReplicaSets, Kind::PersistentVolumeClaims, Kind::ConfigMaps] { put(&mut a, k, vec![]); }
+        (ctx, a)
+    }
+    fn work(n: &str, cs: Value) -> Value { json!({"metadata": {"name": n, "namespace": "shop", "uid": n}, "spec": {"template": {"spec": {"containers": cs}}}}) }
+    fn pod(owner: &str, n: &str, cs: Value, phase: &str) -> Value { json!({"metadata": {"name": n, "namespace": "shop", "uid": n, "ownerReferences": [{"uid": owner, "kind": "X", "name": owner}]}, "spec": {"nodeName": "a", "containers": cs}, "status": {"phase": phase}}) }
+    fn con(n: &str, r: Value) -> Value { json!({"name": n, "image": "web:1", "resources": r}) }
+    fn use_of(a: &mut KubedogApp, p: &str, cpu: f64, mem: f64) { a.metrics.entry(C.into()).or_default().pods.insert(("shop".into(), p.into()), (cpu, mem * MI)); }
+    fn day(p: &str, c: &str, cpu: f64, mem: f64) -> DayRow { DayRow { ns: "shop".into(), pod: p.into(), container: c.into(), cpu: Some(cpu), mem: Some(mem * MI), first: Some(kube::now_secs() - 86400) } }
+    fn frame(ctx: &egui::Context, a: &mut KubedogApp, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> { draw(ctx, a, events).0 }
+    /// The texts on the page, and whether its heading has the green dot.
+    fn draw(ctx: &egui::Context, a: &mut KubedogApp, events: Vec<egui::Event>) -> (Vec<(String, egui::Pos2)>, bool) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3200.0, 3000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| { a.waste(ui); });
+        out.textures_delta.clear();
+        fn dot(s: &egui::Shape) -> bool { match s { egui::Shape::Circle(c) => c.fill == tone_color(Tone::Success), egui::Shape::Vec(l) => l.iter().any(dot), _ => false } }
+        let green = out.shapes.iter().any(|s| dot(&s.shape));
+        fn walk(s: &egui::Shape, v: &mut Vec<(String, egui::Pos2)>) { match s { egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect().center())), egui::Shape::Vec(l) => l.iter().for_each(|s| walk(s, v)), _ => {} } }
+        let mut v = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut v));
+        (v, green)
+    }
+    /// What the table "Ask for less than they use" shows.
+    fn little(ctx: &egui::Context, a: &mut KubedogApp) -> String {
+        frame(ctx, a, vec![]);
+        let all: Vec<String> = frame(ctx, a, vec![]).into_iter().map(|x| x.0).collect();
+        let i = all.iter().position(|t| t.starts_with("Ask for less than")).unwrap();
+        let j = all.iter().position(|t| t.starts_with("Seem unused (")).unwrap();
+        all[i..j].join("\n")
+    }
+    fn applies(ctx: &egui::Context, a: &mut KubedogApp) -> usize {
+        frame(ctx, a, vec![]);
+        frame(ctx, a, vec![]).iter().filter(|x| x.0 == "Apply").count()
+    }
+    /// Clicks the n-th Apply; what's asked, and the command that would run.
+    fn click(ctx: &egui::Context, a: &mut KubedogApp, n: usize) -> (String, String) {
+        frame(ctx, a, vec![]);
+        let at = frame(ctx, a, vec![]).into_iter().filter(|x| x.0 == "Apply").nth(n).expect("an Apply button").1;
+        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(ctx, a, vec![egui::Event::PointerMoved(at)]);
+        frame(ctx, a, vec![b(true)]);
+        assert!(a.dialog.is_none());
+        frame(ctx, a, vec![b(false)]);
+        assert_eq!(a.busy, 0, "nothing runs before the answer");
+        match a.dialog.take() {
+            Some(Dialog::Confirm { body, action: Action::Run { args, .. }, .. }) => (body, args.join(" ")),
+            Some(Dialog::Protected { ctx }) => ("protected".into(), ctx),
+            _ => panic!("no question"),
+        }
+    }
+    fn asks(cpu: &str, mem: &str) -> Value { json!([con("c", json!({"requests": {"cpu": cpu, "memory": mem}}))]) }
+    /// A stateful set `db` with one pod: what its template asks for, what the pod asks for, use and the day's figures.
+    fn db(template: Value, pod_cs: Value, used: (f64, f64), rows: Vec<DayRow>) -> (egui::Context, KubedogApp) {
+        let (x, mut a) = app();
+        put(&mut a, Kind::StatefulSets, vec![work("db", template)]);
+        put(&mut a, Kind::Pods, vec![pod("db", "db-0", pod_cs, "Running")]);
+        use_of(&mut a, "db-0", used.0, used.1);
+        if !rows.is_empty() {
+            a.probe_day(C, rows);
+        }
+        (x, a)
+    }
+
+    #[test]
+    fn apply_asks_first_and_respects_the_lock() {
+        let (x, mut a) = db(asks("100m", "100Mi"), asks("100m", "100Mi"), (400.0, 600.0), vec![day("db-0", "c", 400.0, 600.0)]);
+        assert_eq!(click(&x, &mut a, 0), ("protected".into(), C.into()));
+        a.unlocked.insert(C.into());
+        let (body, args) = click(&x, &mut a, 0);
+        assert!(body.contains("600m, 912Mi") && body.contains("db"), "{body}");
+        assert_eq!(args, "--context shop-cluster -n shop set resources statefulsets.apps/db -c c --requests=cpu=600m,memory=912Mi");
+    }
+    /// The template has no limit, a LimitRange gave the pod one of 512Mi.
+    #[test]
+    fn not_above_a_limit_from_a_limit_range() {
+        let (x, mut a) = app();
+        put(&mut a, Kind::DaemonSets, vec![work("agent", json!([con("c", json!({}))]))]);
+        put(&mut a, Kind::Pods, vec![pod("agent", "agent-x2k4p", json!([con("c", json!({"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}))]), "Running")]);
+        use_of(&mut a, "agent-x2k4p", 90.0, 450.0);
+        a.probe_day(C, vec![day("agent-x2k4p", "c", 90.0, 450.0)]);
+        a.unlocked.insert(C.into());
+        // The row, the question and the command say the same.
+        assert!(little(&x, &mut a).contains("\nmemory 512Mi"));
+        let (body, args) = click(&x, &mut a, 0);
+        assert!(body.contains("to memory 512Mi?"), "{body}");
+        assert!(args.ends_with("daemonsets.apps/agent -c c --requests=memory=512Mi"), "{args}");
+        // It asks for all the limit already: nothing to apply.
+        put(&mut a, Kind::Pods, vec![pod("agent", "agent-x2k4p", json!([con("c", json!({"requests": {"cpu": "100m", "memory": "512Mi"}, "limits": {"memory": "512Mi"}}))]), "Running")]);
+        a.probe_day(C, vec![day("agent-x2k4p", "c", 90.0, 800.0)]);
+        assert!(little(&x, &mut a).contains("raise its limit first"));
+        assert_eq!(applies(&x, &mut a), 0);
+    }
+    /// A sidecar added when the pod starts uses 1300Mi and asks for 2Gi; the container itself uses 200Mi.
+    #[test]
+    fn an_added_sidecar_is_not_the_containers_use() {
+        let both = json!([con("c", json!({"requests": {"cpu": "100m", "memory": "1Gi"}})), con("proxy", json!({"requests": {"cpu": "100m", "memory": "2Gi"}}))]);
+        let (x, mut a) = db(asks("100m", "1Gi"), both, (90.0, 1500.0), vec![day("db-0", "c", 50.0, 200.0), day("db-0", "proxy", 50.0, 1300.0)]);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("shop/db"), "{t}");
+    }
+    /// The same without a day of history: the whole pod's reading against all that runs in it.
+    #[test]
+    fn an_added_sidecar_counts_on_both_sides() {
+        let both = json!([con("c", json!({"requests": {"cpu": "100m", "memory": "1Gi"}})), con("proxy", json!({"requests": {"cpu": "100m", "memory": "2Gi"}}))]);
+        let (x, mut a) = db(asks("100m", "1Gi"), both, (90.0, 1500.0), vec![]);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("shop/db"), "{t}");
+    }
+    /// The pods ask for more than the template says (Vertical Pod Autoscaler), and enough.
+    #[test]
+    fn what_the_pods_really_ask_for_counts() {
+        let (x, mut a) = db(asks("100m", "100Mi"), asks("1", "2Gi"), (400.0, 1000.0), vec![day("db-0", "c", 400.0, 1000.0)]);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("shop/db"), "{t}");
+    }
+    /// A LimitRange gave the second container its request.
+    #[test]
+    fn a_default_counts_next_to_a_request() {
+        let c = con("c", json!({"requests": {"cpu": "100m", "memory": "500Mi"}}));
+        let (x, mut a) = db(json!([c, con("d", json!({}))]), json!([c, con("d", json!({"requests": {"cpu": "100m", "memory": "1Gi"}}))]), (50.0, 1000.0), vec![]);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("shop/db"), "{t}");
+    }
+    /// One of two containers asks for nothing.
+    #[test]
+    fn a_container_without_requests_next_to_one_with() {
+        let cs = json!([con("c", json!({"requests": {"cpu": "100m", "memory": "1Gi"}})), con("d", json!({}))]);
+        let (x, mut a) = db(cs.clone(), cs, (50.0, 1000.0), vec![]);
+        let t = little(&x, &mut a);
+        assert!(t.contains("shop/db"), "{t}");
+    }
+    /// One pod of three is 1500Mi over, the others far under.
+    #[test]
+    fn short_is_what_is_short() {
+        let (x, mut a) = app();
+        put(&mut a, Kind::StatefulSets, vec![work("db", asks("100m", "500Mi"))]);
+        put(&mut a, Kind::Pods, (0..3).map(|i| pod("db", &format!("db-{i}"), asks("100m", "500Mi"), "Running")).collect());
+        for (p, m) in [("db-0", 2000.0), ("db-1", 100.0), ("db-2", 100.0)] { use_of(&mut a, p, 50.0, m); }
+        let (t, want) = (little(&x, &mut a), format!("short {}", gib(1500.0 * MI)));
+        assert!(t.contains(&want), "not \"{want}\": {t}");
+    }
+    /// One pod of a hundred is 3Mi over.
+    #[test]
+    fn a_small_difference_in_one_pod_of_many() {
+        let (x, mut a) = app();
+        put(&mut a, Kind::DaemonSets, vec![work("agent", asks("100m", "500Mi"))]);
+        put(&mut a, Kind::Pods, (0..100).map(|i| pod("agent", &format!("agent-{i:05}"), asks("100m", "500Mi"), "Running")).collect());
+        for i in 0..100 { use_of(&mut a, &format!("agent-{i:05}"), 50.0, if i == 0 { 503.0 } else { 100.0 }); }
+        let t = little(&x, &mut a);
+        assert!(!t.contains("shop/agent"), "{t}");
+    }
+    /// One pod runs, 100Mi over; nine evicted ones are still there.
+    #[test]
+    fn finished_pods_do_not_count() {
+        let (x, mut a) = app();
+        put(&mut a, Kind::StatefulSets, vec![work("db", asks("100m", "500Mi"))]);
+        put(&mut a, Kind::Pods, (0..10).map(|i| pod("db", &format!("db-{i}"), asks("100m", "500Mi"), if i == 0 { "Running" } else { "Failed" })).collect());
+        use_of(&mut a, "db-0", 50.0, 600.0);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("shop/db"), "{t}");
+    }
+    /// Lists that couldn't be read are named, and the heading isn't green.
+    #[test]
+    fn unread_daemon_and_stateful_sets_are_said() {
+        for k in [Kind::DaemonSets, Kind::StatefulSets] {
+            let (x, mut a) = app();
+            a.lists.insert(KubedogApp::list_key(C, k), ListState { error: Some("timeout".into()), ..Default::default() });
+            frame(&x, &mut a, vec![]);
+            let (t, green) = draw(&x, &mut a, vec![]);
+            let named = t.iter().any(|t| t.0.contains(&format!("{} couldn't be read", k.label())));
+            assert!(named && !green, "{k:?}: named {named}, green {green}");
+        }
+    }
+    /// The same as the app keeps them (read, with an error), and refused in one of two namespaces.
+    #[test]
+    fn a_failed_read_is_not_none() {
+        let (x, mut a) = app();
+        frame(&x, &mut a, vec![]);
+        let (t, green) = draw(&x, &mut a, vec![]);
+        assert!(green && !t.iter().any(|t| t.0.contains("Not looked at")), "all read, nothing to say");
+        for k in [Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets] {
+            let in_one = NsRead { names: vec!["shop".into(), "closed".into()], failed: vec![("closed".into(), "Forbidden".into())], own_only: false };
+            for (error, by_ns, want) in [
+                (Some("i/o timeout"), None, format!("{} couldn't be read", k.label())),
+                (Some("Error from server (Forbidden)"), None, format!("your account can't see {}", k.label())),
+                (None, Some(in_one), format!("{} couldn't be read in 1 namespace", k.label())),
+            ] {
+                let (x, mut a) = app();
+                a.lists.insert(KubedogApp::list_key(C, k), ListState { fetched: Some(Instant::now()), error: error.map(String::from), by_ns, ..Default::default() });
+                frame(&x, &mut a, vec![]);
+                let (t, green) = draw(&x, &mut a, vec![]);
+                let count = |s: &str| t.iter().filter(|t| t.0 == s).count();
+                // The namespaces' table goes by pods alone, and so do the bars, which show what was read.
+                let pods = k == Kind::Pods;
+                let known = 2 + pods as usize + (pods && error.is_some()) as usize;
+                assert_eq!((count(&format!("Not looked at: {want}.")), count(&format!("Not known: {want}.")), count("None, or no usage read yet."), green), (1, known, 0, false), "{want}");
+                assert_eq!(count("None, or no use read yet."), !pods as usize, "{want}");
+            }
+        }
+    }
+    /// What the question says: pods that stay until they're deleted, Git, and room for more.
+    #[test]
+    fn the_question_fits_the_change() {
+        for (k, strategy, need, stays, more) in [(Kind::DaemonSets, "OnDelete", 600.0, true, true), (Kind::StatefulSets, "RollingUpdate", 600.0, false, true), (Kind::StatefulSets, "OnDelete", 10.0, true, false)] {
+            let (x, mut a) = app();
+            let (c, n) = (asks("100m", "400Mi"), if k == Kind::DaemonSets { "db-x2k4p" } else { "db-0" });
+            let mut w = work("db", c.clone());
+            w["spec"]["updateStrategy"] = json!({"type": strategy});
+            put(&mut a, k, vec![w]);
+            put(&mut a, Kind::Pods, vec![pod("db", n, c, "Running")]);
+            use_of(&mut a, n, 50.0, need);
+            a.probe_day(C, vec![day(n, "c", if more { 400.0 } else { 50.0 }, need)]);
+            a.unlocked.insert(C.into());
+            let body = click(&x, &mut a, 0).0;
+            assert_eq!((body.contains("until somebody deletes it"), body.contains("Its pods are replaced"), body.contains("quota"), body.contains("Git")), (stays, !stays, more, true), "{body}");
+        }
+    }
+    /// 3 cores used of 100m asked for, without a day of history: not "None", and the table says CPU isn't judged.
+    #[test]
+    fn cpu_that_cannot_be_judged_is_not_none() {
+        let (x, mut a) = db(asks("100m", "1Gi"), asks("100m", "1Gi"), (3000.0, 1000.0), vec![]);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("None, or no usage read yet."), "{t}");
+        assert!(t.contains("CPU above the request isn't judged for 1 workload"), "{t}");
+        // With a day of history it is.
+        a.probe_day(C, vec![day("db-0", "c", 3000.0, 1000.0)]);
+        let t = little(&x, &mut a);
+        assert!(t.contains("short 2.9 cores CPU") && !t.contains("isn't judged"), "{t}");
+    }
+    /// No limit anywhere, and a CPU figure of 0.
+    #[test]
+    fn no_limit_to_raise() {
+        let r = json!([con("c", json!({"requests": {"memory": "100Mi"}}))]);
+        let (x, mut a) = db(r.clone(), r, (0.0, 20.0), vec![day("db-0", "c", 0.0, 20.0)]);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("raise its limit first"), "{t}");
+    }
+    /// Requests set for the pod as a whole.
+    #[test]
+    fn requests_of_the_pod_as_a_whole() {
+        let (x, mut a) = app();
+        let (mut w, mut p) = (work("db", json!([con("c", json!({}))])), pod("db", "db-0", json!([con("c", json!({}))]), "Running"));
+        let r = json!({"requests": {"cpu": "1", "memory": "2Gi"}});
+        w["spec"]["template"]["spec"]["resources"] = r.clone();
+        p["spec"]["resources"] = r;
+        put(&mut a, Kind::StatefulSets, vec![w]);
+        put(&mut a, Kind::Pods, vec![p]);
+        use_of(&mut a, "db-0", 50.0, 100.0);
+        let t = little(&x, &mut a);
+        assert!(!t.contains("no requests"), "{t}");
+        // It uses more than that: listed, but what to set on its container isn't known, in either table.
+        use_of(&mut a, "db-0", 50.0, 3000.0);
+        a.probe_day(C, vec![day("db-0", "c", 50.0, 3000.0)]);
+        let t = little(&x, &mut a);
+        assert!(t.contains("shop/db") && t.contains("set on the pod as a whole"), "{t}");
+        assert_eq!(applies(&x, &mut a), 0);
+    }
+    /// The pods gone through once are those each workload has on its own page, without the ones that are over.
+    #[test]
+    fn pods_by_workload() {
+        let (_, mut a) = app();
+        let (cs, by) = (asks("100m", "100Mi"), |o: &str, k: &str| json!([{"uid": o, "kind": k, "name": o}]));
+        let mut set = work("web-5d8f", cs.clone());
+        set["metadata"]["ownerReferences"] = by("web", "Deployment");
+        let mut pods = vec![pod("db", "db-0", cs.clone(), "Running"), pod("db", "db-1", cs.clone(), "Failed"), pod("other", "other-0", cs.clone(), "Running")];
+        for (n, made) in [("web-5d8f-aaaaa", "2026-01-02T00:00:00Z"), ("web-5d8f-bbbbb", "2026-01-01T00:00:00Z")] {
+            let mut p = pod("web-5d8f", n, cs.clone(), "Running");
+            p["metadata"]["ownerReferences"] = by("web-5d8f", "ReplicaSet");
+            p["metadata"]["creationTimestamp"] = json!(made);
+            pods.push(p);
+        }
+        put(&mut a, Kind::Pods, pods);
+        put(&mut a, Kind::ReplicaSets, vec![set]);
+        let (web, db) = (work("web", cs.clone()), work("db", cs));
+        for sets in [a.refs(C, Kind::ReplicaSets, ""), None] {
+            let b = PodsBy::new(a.refs(C, Kind::Pods, "").unwrap(), sets);
+            let names = |k, o| b.of(k, o).iter().map(|p| name_of(p)).collect::<Vec<_>>();
+            assert_eq!(names(Kind::Deployments, &web), ["web-5d8f-bbbbb", "web-5d8f-aaaaa"]);
+            assert_eq!(names(Kind::StatefulSets, &db), ["db-0"]);
+            // Another kind of the same name has none of them.
+            assert!(names(Kind::StatefulSets, &json!({"metadata": {"name": "web", "namespace": "shop", "uid": "x"}})).is_empty());
+        }
+    }
+    /// Only prints the time a frame takes: run it with --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn time_of_a_frame() {
+        for (n, pods) in [(0, 20000), (100, 20000), (0, 5000), (50, 5000)] {
+            let (x, mut a) = app();
+            put(&mut a, Kind::DaemonSets, (0..n).map(|i| work(&format!("d{i}"), asks("100m", "100Mi"))).collect());
+            put(&mut a, Kind::Pods, (0..pods).map(|i| pod(&format!("d{}", i % 100), &format!("d{}-{i:05}", i % 100), asks("100m", "100Mi"), "Running")).collect());
+            frame(&x, &mut a, vec![]);
+            let t = Instant::now();
+            for _ in 0..5 { frame(&x, &mut a, vec![]); }
+            println!("{n} daemon sets, {pods} pods: {:?} a frame", t.elapsed() / 5);
+        }
     }
 }

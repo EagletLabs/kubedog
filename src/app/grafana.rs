@@ -1945,6 +1945,17 @@ fn graf_trouble(ui: &mut Ui, nodes: &[(&Node, String, bool)]) -> Option<String> 
 }
 
 #[cfg(test)]
+impl KubedogApp {
+    /// A day of history for a cluster, made up (for the tests of readiness.rs).
+    pub(super) fn probe_day(&mut self, ctx: &str, rows: Vec<DayRow>) {
+        let conf = Conf { url: "https://grafana.example.com".into(), user: "u".into(), uid: "x".into(), ..Default::default() };
+        self.grafana.secrets.insert(ctx.into(), (conf.binding(), Arc::new(Secret("x".into()))));
+        self.prefs.grafana.insert(ctx.into(), conf);
+        self.grafana.state.entry(ctx.into()).or_default().day = Some((Instant::now(), Ok(rows)));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};

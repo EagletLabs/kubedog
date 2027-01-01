@@ -1,6 +1,7 @@
 //! Readiness > Efficiency: CPU and memory split into in use, reserved but idle, and never reserved; namespaces
 //! ranked by what they reserve and don't use; and a request suggested only from a day of history in Prometheus
-//! (through the cluster's Grafana, when the person set one up and logged in).
+//! (through the cluster's Grafana, when the person set one up and logged in), for workloads that ask for too much
+//! and for those that ask for too little or nothing.
 
 use super::dash::{at, line};
 use super::face::many;
@@ -86,7 +87,7 @@ pub(super) fn by_namespace(pods: &[PodFig]) -> Vec<NsIdle> {
 }
 
 /// Whether a pod was made for this workload, by its name: a deployment's pods are `name-<hash>-<5>`, a stateful
-/// set's `name-<n>`. Pods of the past day are gone, so their names are all there is.
+/// set's `name-<n>`, a daemon set's `name-<5>`. Pods of the past day are gone, so their names are all there is.
 pub(super) fn pod_of(kind: Kind, workload: &str, pod: &str) -> bool {
     let Some(rest) = pod.strip_prefix(workload).and_then(|r| r.strip_prefix('-')) else { return false };
     let alnum = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
@@ -96,8 +97,202 @@ pub(super) fn pod_of(kind: Kind, workload: &str, pod: &str) -> bool {
             Some((hash, tail)) => alnum(hash) && hash.len() <= 10 && alnum(tail) && tail.len() == 5,
             None => false,
         },
+        Kind::DaemonSets => alnum(rest) && rest.len() == 5,
         _ => false,
     }
+}
+
+/// New requests for a container: CPU in millicores, memory in Mi; None leaves that one as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Want {
+    pub cpu: Option<i64>,
+    pub mem: Option<i64>,
+}
+
+const MI: f64 = 1048576.0;
+
+impl Want {
+    /// Only what goes down.
+    pub fn less(req: (f64, f64), to: (i64, i64)) -> Want {
+        Want { cpu: (req.0 > to.0 as f64).then_some(to.0), mem: (req.1 > to.1 as f64 * MI).then_some(to.1) }
+    }
+
+    /// Only what is used more than it's asked for (or isn't asked for), and never above the limit (0 = none): the
+    /// API server refuses a request over its limit.
+    pub fn more(req: (f64, f64), limit: (f64, f64), used: (f64, f64), to: (i64, i64)) -> Want {
+        let up = |req: f64, limit: f64, used: f64, to: i64, unit: f64| {
+            let to = if limit > 0.0 { to.min((limit / unit) as i64) } else { to };
+            (used > req && to as f64 * unit > req).then_some(to)
+        };
+        Want { cpu: up(req.0, limit.0, used.0, to.0, 1.0), mem: up(req.1, limit.1, used.1, to.1, MI) }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.cpu.is_none() && self.mem.is_none()
+    }
+
+    pub fn words(&self) -> String {
+        match (self.cpu, self.mem) {
+            (Some(c), Some(m)) => format!("{c}m, {m}Mi"),
+            (Some(c), None) => format!("CPU {c}m"),
+            (None, Some(m)) => format!("memory {m}Mi"),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// For `kubectl set resources`, which leaves what isn't named.
+    pub fn arg(&self) -> String {
+        let l: Vec<String> = self.cpu.map(|c| format!("cpu={c}m")).into_iter().chain(self.mem.map(|m| format!("memory={m}Mi"))).collect();
+        format!("--requests={}", l.join(","))
+    }
+}
+
+/// What a pod asks for (CPU in millicores, memory in bytes), against its workload's template.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Asks {
+    /// Each of the template's containers: what the template says, or what the pod got when it started (from a
+    /// LimitRange or an autoscaler) where that's more.
+    pub own: Vec<(f64, f64)>,
+    /// Everything that runs in the pod, as its use is read: with sidecars, also those added when it started.
+    pub whole: (f64, f64),
+    /// Set on the pod as a whole (`spec.resources`); 0 = not.
+    pub at_once: (f64, f64),
+}
+
+impl Asks {
+    /// What the workload itself asks for: on the pod as a whole, or its containers together.
+    pub fn all(&self) -> (f64, f64) {
+        let sum = self.own.iter().fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
+        (if self.at_once.0 > 0.0 { self.at_once.0 } else { sum.0 }, if self.at_once.1 > 0.0 { self.at_once.1 } else { sum.1 })
+    }
+
+    /// Per container of the template: whether it has no request for CPU, and for memory.
+    fn lacks(&self) -> Vec<(bool, bool)> {
+        self.own.iter().map(|x| (x.0 <= 0.0 && self.at_once.0 <= 0.0, x.1 <= 0.0 && self.at_once.1 <= 0.0)).collect()
+    }
+}
+
+pub(super) fn list(v: &Value) -> &[Value] {
+    v.as_array().map(|a| a.as_slice()).unwrap_or_default()
+}
+
+/// `template` is the workload's pod spec.
+pub(super) fn asks_of(template: &Value, p: &Value) -> Asks {
+    let ask = |c: &Value| {
+        let a = pod::asks(c);
+        (a.0, a.2)
+    };
+    let more = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.max(b.1));
+    let (cs, running) = (list(&template["containers"]), list(&p["spec"]["containers"]));
+    let own: Vec<(f64, f64)> = cs.iter().map(|c| running.iter().find(|x| x["name"] == c["name"]).map_or(ask(c), |x| more(ask(c), ask(x)))).collect();
+    let added = running.iter().filter(|x| !cs.iter().any(|c| c["name"] == x["name"]));
+    let sidecars = list(&p["spec"]["initContainers"]).iter().filter(|c| c["restartPolicy"] == "Always");
+    let whole = added.chain(sidecars).map(ask).chain(own.iter().copied()).fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
+    let at_once = more(ask(template), ask(&p["spec"]));
+    Asks { own, whole: (if at_once.0 > 0.0 { at_once.0 } else { whole.0 }, if at_once.1 > 0.0 { at_once.1 } else { whole.1 }), at_once }
+}
+
+/// The limits (CPU, memory; 0 = none) a new pod's container will have: the template's, else what the running pods
+/// got from a LimitRange, the lowest where they differ. A request above it is taken, and then no pod can start.
+pub(super) fn limit_of(c: &Value, pods: &[&Value]) -> (f64, f64) {
+    let limit = |c: &Value| {
+        let a = pod::asks(c);
+        (a.1, a.3)
+    };
+    let low = |a: f64, b: f64| if a > 0.0 && b > 0.0 { a.min(b) } else { a.max(b) };
+    let given = pods.iter().flat_map(|p| list(&p["spec"]["containers"])).filter(|x| x["name"] == c["name"]).map(limit).fold((0.0, 0.0), |a, x| (low(a.0, x.0), low(a.1, x.1)));
+    let own = limit(c);
+    (if own.0 > 0.0 { own.0 } else { given.0 }, if own.1 > 0.0 { own.1 } else { given.1 })
+}
+
+/// A running pod of a workload: what it asks for and what it used (CPU, memory).
+#[derive(Clone, Debug, Default)]
+pub(super) struct PodUse {
+    pub asks: Asks,
+    /// The most the whole pod used since Kubedog watches; None: not read.
+    pub live: Option<(f64, f64)>,
+    /// The past day of the container the suggestion is for; None: no readings of this pod.
+    pub day: Option<(f64, f64)>,
+}
+
+/// A workload that asks for too little.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Little {
+    pub why: String,
+    /// How much its pods use beyond what they ask for.
+    pub gap: (f64, f64),
+    /// What a pod asks for, and the most one used (None: not read).
+    pub asks: (f64, f64),
+    pub used: Option<(f64, f64)>,
+    /// With a day of history: what to set, and why there's nothing to set when that's so.
+    pub want: Option<Want>,
+    pub stuck: &'static str,
+}
+
+fn no_request(lacks: &[(bool, bool)]) -> Vec<String> {
+    let n = lacks.len();
+    let count = |f: fn(&(bool, bool)) -> bool| lacks.iter().filter(|x| f(x)).count();
+    let (cpu, mem, both) = (count(|x| x.0), count(|x| x.1), count(|x| x.0 && x.1));
+    let say = |k: usize, what: &str| if k == n { format!("no {what}") } else { format!("{k} of {n} containers without {what}") };
+    if both > 0 && cpu == both && mem == both {
+        return vec![say(both, "requests")];
+    }
+    [(cpu, "CPU request"), (mem, "memory request")].into_iter().filter(|x| x.0 > 0).map(|(k, what)| if k == n { say(k, what) } else { say(k, &format!("a {what}")) }).collect()
+}
+
+/// Whether a workload asks for too little, from its running pods, the newest last: what that one got is what the
+/// next one will get. `day` is the past day of its one container (CPU, memory) and `limit` that one's limits. CPU
+/// comes and goes, so it only counts from a day of history; memory from any reading.
+pub(super) fn too_little(pods: &[PodUse], day: Option<(f64, f64)>, limit: (f64, f64)) -> Option<Little> {
+    let new = &pods.last()?.asks;
+    let (all, lacks) = (new.all(), new.lacks());
+    let over = |used: f64, asks: f64| (used - asks).max(0.0);
+    let (gap, used, asks) = match day {
+        Some(d) => {
+            // The container's own figures against its own request. The pod that used most may be gone by now.
+            let first = |a: &Asks| a.own.first().copied().unwrap_or_default();
+            let now = pods.iter().filter_map(|p| p.day.map(|u| (u, first(&p.asks)))).fold((0.0, 0.0), |s, (u, a)| (s.0 + over(u.0, a.0), s.1 + over(u.1, a.1)));
+            ((now.0.max(over(d.0, first(new).0)), now.1.max(over(d.1, first(new).1))), Some(d), all)
+        }
+        None => {
+            // The whole pod's reading against all that runs in it.
+            let read = || pods.iter().filter_map(|p| p.live.map(|u| (u, p.asks.whole)));
+            let cpu = if all.0 > 0.0 { 0.0 } else { read().map(|(u, a)| over(u.0, a.0)).sum() };
+            let used = read().map(|x| x.0).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+            let asks = (if all.0 > 0.0 { new.whole.0 } else { 0.0 }, if all.1 > 0.0 { new.whole.1 } else { 0.0 });
+            ((cpu, read().map(|(u, a)| over(u.1, a.1)).sum()), used, asks)
+        }
+    };
+    let mut why = no_request(&lacks);
+    // Small differences are left out, as in the table of those that ask for too much.
+    let mut short: Vec<String> = vec![];
+    if all.0 > 0.0 && gap.0 >= 100.0 {
+        short.push(format!("{} CPU", hive::cores(gap.0)));
+    }
+    if all.1 > 0.0 && gap.1 >= 256.0 * MI {
+        short.push(gib(gap.1));
+    }
+    if !short.is_empty() {
+        why.push(format!("short {}", short.join(", ")));
+    }
+    if why.is_empty() {
+        return None;
+    }
+    let to = |d: (f64, f64), limit| Want::more(all, limit, d, readiness::suggest(d.0, d.1));
+    let want = day.map(|d| to(d, limit));
+    let stuck = match day {
+        Some(d) if !to(d, (0.0, 0.0)).is_none() => "raise its limit first",
+        _ if lacks.iter().any(|x| x.0 || x.1) => "hardly used, nothing to go by",
+        _ => "its newest pod asks for enough",
+    };
+    Some(Little { why: why.join(", "), gap, asks, used, want, stuck })
+}
+
+/// What the question before new requests says. `raise`: they go up.
+pub(super) fn request_question(kind: Kind, name: &str, to: &str, on_delete: bool, raise: bool) -> String {
+    let pods = if on_delete { "Its update strategy is OnDelete: a pod keeps its old requests until somebody deletes it." } else { "Its pods are replaced." };
+    let room = if raise { " More is reserved then: without room for it in the namespace's quota and on the nodes, new pods don't start." } else { "" };
+    format!("Set the requests of {} “{name}” to {to}? {pods}{room} If it's kept in Git, the old values may be put back.", kind.singular())
 }
 
 /// What the past day says of one container of a workload.
@@ -111,8 +306,8 @@ pub(super) enum DayFig {
 }
 
 /// A day's readings count when the first one is at most half an hour later than a day ago.
-pub(super) fn day_of(rows: &[DayRow], kind: Kind, ns: &str, workload: &str, container: &str, now: i64) -> DayFig {
-    let mine: Vec<&DayRow> = rows.iter().filter(|r| r.ns == ns && r.container == container && pod_of(kind, workload, &r.pod)).collect();
+pub(super) fn day_of<'a>(rows: impl IntoIterator<Item = &'a DayRow>, kind: Kind, ns: &str, workload: &str, container: &str, now: i64) -> DayFig {
+    let mine: Vec<&DayRow> = rows.into_iter().filter(|r| r.ns == ns && r.container == container && pod_of(kind, workload, &r.pod)).collect();
     let first = mine.iter().filter_map(|r| r.first).min();
     let cpu = mine.iter().filter_map(|r| r.cpu).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))));
     let mem = mine.iter().filter_map(|r| r.mem).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))));
@@ -120,6 +315,46 @@ pub(super) fn day_of(rows: &[DayRow], kind: Kind, ns: &str, workload: &str, cont
         (Some(f), Some(c), Some(m)) if f <= now - 86400 + 1800 => DayFig::Full(c, m),
         (Some(f), _, _) => DayFig::Short(((now - f) / 3600).max(0)),
         _ => DayFig::Nothing,
+    }
+}
+
+/// A cluster's day of history, to look up by container: there can be many of both.
+pub(super) struct DayBook<'a> {
+    state: DayState<'a>,
+    /// By namespace and container.
+    rows: HashMap<(&'a str, &'a str), Vec<&'a DayRow>>,
+    /// By namespace, pod and container.
+    pods: HashMap<(&'a str, &'a str, &'a str), &'a DayRow>,
+}
+
+impl<'a> DayBook<'a> {
+    pub fn new(state: DayState<'a>) -> Self {
+        let (mut rows, mut pods): (HashMap<_, Vec<&DayRow>>, HashMap<_, _>) = Default::default();
+        if let DayState::Got(l) = &state {
+            for r in l.iter() {
+                rows.entry((r.ns.as_str(), r.container.as_str())).or_default().push(r);
+                pods.insert((r.ns.as_str(), r.pod.as_str(), r.container.as_str()), r);
+            }
+        }
+        DayBook { state, rows, pods }
+    }
+
+    /// The past day of one container of a workload (CPU, memory), when it's a whole one; or why there's none.
+    pub fn of(&self, kind: Kind, ns: &str, workload: &str, container: &str, now: i64) -> Result<(f64, f64), String> {
+        if !matches!(self.state, DayState::Got(_)) {
+            return Err(no_day_words(&self.state).into());
+        }
+        let rows = self.rows.get(&(ns, container)).map(|r| r.as_slice()).unwrap_or_default();
+        match day_of(rows.iter().copied(), kind, ns, workload, container, now) {
+            DayFig::Full(c, m) => Ok((c, m)),
+            DayFig::Short(h) => Err(format!("Prometheus has {} of it", many(h, "hour"))),
+            DayFig::Nothing => Err("Prometheus has no readings of it".into()),
+        }
+    }
+
+    /// What one pod's container did in it, for as long as the pod is there.
+    pub fn of_pod(&self, ns: &str, pod: &str, container: &str) -> Option<(f64, f64)> {
+        self.pods.get(&(ns, pod, container)).map(|r| (r.cpu.unwrap_or(0.0), r.mem.unwrap_or(0.0)))
     }
 }
 
@@ -203,14 +438,15 @@ impl KubedogApp {
         let mut ranked: Vec<Item> = vec![];
         for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
             let partial = self.some_namespaces(c);
-            let figs = self.pod_figs(c);
+            let unread = self.unread(c, Kind::Pods);
+            let figs = if unread.is_some() { None } else { self.pod_figs(c) };
             let alloc = self.allocatable(c);
             let metrics_err = self.metrics.get(c).and_then(|m| m.error.clone());
             let title = if multi { format!("{}: CPU and memory", ctx_label(c)) } else { "CPU and memory".to_string() };
             card(ui, |ui| {
                 panel(ui, &title, "in use, reserved by pods but idle, and never reserved; use is read now (metrics), not over time");
                 let Some(figs) = &figs else {
-                    said(ui, &format!("Not known: pods {}.", self.missing(c, Kind::Pods).unwrap_or("aren't read".into())), TEXT_SUBTLE());
+                    said(ui, &format!("Not known: {}.", unread.as_deref().unwrap_or("pods aren't read")), TEXT_SUBTLE());
                     return;
                 };
                 for (cpu, a) in [(true, alloc.map(|x| x.0)), (false, alloc.map(|x| x.1))] {
@@ -247,19 +483,10 @@ impl KubedogApp {
             }
         }
         let ranked = self.op_filter(ranked);
-        go = table(ui, &format!("Namespaces that reserve and don't use ({})", ranked.len()), "idle of reserved, the most first", &[("Namespace", 0.3), ("CPU idle", 0.22), ("Memory idle", 0.22), ("Pods", 0.26)], &ranked, 40, "None, or no use read yet.").or(go);
+        let unread = self.not_known(&[Kind::Pods]);
+        let none = if unread.is_empty() { "None, or no use read yet.".to_string() } else { format!("Not known: {}.", unread.join("; ")) };
+        go = table(ui, &format!("Namespaces that reserve and don't use ({})", ranked.len()), "idle of reserved, the most first", &[("Namespace", 0.3), ("CPU idle", 0.22), ("Memory idle", 0.22), ("Pods", 0.26)], &ranked, 40, &none).or(go);
         go
-    }
-
-    /// The suggestion for one container of a workload, from a day of history; or why there's none.
-    pub(super) fn day_suggestion(&self, ctx: &str, kind: Kind, ns: &str, workload: &str, container: &str, now: i64) -> Result<(f64, f64), String> {
-        let state = self.grafana_day_state(ctx);
-        let DayState::Got(rows) = &state else { return Err(no_day_words(&state).into()) };
-        match day_of(rows, kind, ns, workload, container, now) {
-            DayFig::Full(c, m) => Ok((c, m)),
-            DayFig::Short(h) => Err(format!("Prometheus has {} of it", many(h, "hour"))),
-            DayFig::Nothing => Err("Prometheus has no readings of it".into()),
-        }
     }
 
     /// Where the day of history stands, under the requests' table: with the Grafana login when that's what's missing.
@@ -567,6 +794,108 @@ mod tests {
         assert!(pod_of(Kind::StatefulSets, "db", "db-12"));
         assert!(!pod_of(Kind::StatefulSets, "db", "db-x"));
         assert!(!pod_of(Kind::StatefulSets, "db", "dbx-1"));
+        assert!(pod_of(Kind::DaemonSets, "agent", "agent-x2k4p"));
+        assert!(!pod_of(Kind::DaemonSets, "agent", "agent-7d9f8c6b5d-x2k4p"));
+    }
+
+    #[test]
+    fn new_requests_only_for_what_changes() {
+        // Down: memory already asks for less than the suggestion, so it stays.
+        let w = Want::less((1000.0, 100.0 * MI), (200, 160));
+        assert_eq!((w.words().as_str(), w.arg().as_str()), ("CPU 200m", "--requests=cpu=200m"));
+        // A CPU request that isn't there isn't made 0.
+        assert_eq!(Want::less((0.0, 900.0 * MI), (200, 160)).arg(), "--requests=memory=160Mi");
+        // Up: both, then only memory, as CPU asks for enough.
+        assert_eq!(Want::more((0.0, 0.0), (0.0, 0.0), (100.0, 200.0 * MI), (150, 304)).arg(), "--requests=cpu=150m,memory=304Mi");
+        assert_eq!(Want::more((500.0, 100.0 * MI), (0.0, 0.0), (100.0, 200.0 * MI), (150, 304)).words(), "memory 304Mi");
+        // Used less than asked for: not raised, even if the margin would.
+        assert!(Want::more((120.0, 0.0), (0.0, 0.0), (100.0, 0.0), (150, 32)).is_none());
+        // Never above the limit, and nothing when the limit is what it asks for.
+        assert_eq!(Want::more((50.0, 100.0 * MI), (120.0, 256.0 * MI), (100.0, 200.0 * MI), (150, 304)).words(), "120m, 256Mi");
+        assert!(Want::more((100.0, 0.0), (100.0, 0.0), (110.0, 0.0), (170, 32)).is_none());
+    }
+
+    /// A pod whose one container asks for this much and used that much.
+    fn used(asks: (f64, f64), live: Option<(f64, f64)>, day: Option<(f64, f64)>) -> PodUse {
+        PodUse { asks: Asks { own: vec![asks], whole: asks, at_once: (0.0, 0.0) }, live, day }
+    }
+
+    #[test]
+    fn asks_for_too_little() {
+        let gi = 1024.0 * MI;
+        let why = |pods: &[PodUse], day| too_little(pods, day, (0.0, 0.0)).map(|x| x.why);
+        assert_eq!(why(&[used((0.0, 0.0), None, None), used((0.0, 0.0), None, None)], None).as_deref(), Some("no requests"));
+        assert_eq!(why(&[used((100.0, 0.0), Some((50.0, gi)), None)], None).as_deref(), Some("no memory request"));
+        assert_eq!(why(&[used((0.0, gi), Some((50.0, 2.0 * gi)), None)], None), Some(format!("no CPU request, short {}", gib(gi))));
+        // Each pod's own shortage, added: one is 500m over, one 200m, one has room.
+        let d = |c: f64| used((100.0, gi), None, Some((c, gi)));
+        assert_eq!(too_little(&[d(600.0), d(300.0), d(50.0)], Some((600.0, gi)), (0.0, 0.0)).unwrap().gap, (700.0, 0.0));
+        // The pod that used most is gone: what it was short of still counts, once.
+        assert_eq!(too_little(&[d(50.0), d(50.0)], Some((600.0, gi)), (0.0, 0.0)).unwrap().gap, (500.0, 0.0));
+        // A burst of CPU without a day of history says nothing; nor does a small difference.
+        assert_eq!(why(&[used((100.0, gi), Some((900.0, gi)), None)], None), None);
+        assert_eq!(why(&[used((100.0, gi), None, Some((150.0, gi + 10.0 * MI)))], Some((150.0, gi + 10.0 * MI))), None);
+        // Scaled to zero.
+        assert_eq!(why(&[], None), None);
+    }
+
+    #[test]
+    fn what_is_set_and_why_not() {
+        let gi = 1024.0 * MI;
+        let of = |asks, day, limit| too_little(&[used(asks, None, Some(day))], Some(day), limit).unwrap();
+        // Up to the limit; at the limit already; no limit, and no use to go by.
+        assert_eq!(of((100.0, 128.0 * MI), (90.0, 450.0 * MI), (500.0, 512.0 * MI)).want.unwrap().words(), "memory 512Mi");
+        let x = of((100.0, gi), (90.0, 2.0 * gi), (0.0, gi));
+        assert_eq!((x.want, x.stuck), (Some(Want::default()), "raise its limit first"));
+        let x = of((0.0, gi), (0.0, 20.0 * MI), (0.0, 0.0));
+        assert_eq!((x.want, x.stuck), (Some(Want::default()), "hardly used, nothing to go by"));
+        // An old pod is short, the newest one asks for enough.
+        let x = too_little(&[used((100.0, gi), None, Some((400.0, gi))), used((1000.0, gi), None, Some((400.0, gi)))], Some((400.0, gi)), (0.0, 0.0)).unwrap();
+        assert_eq!((x.why.as_str(), x.want, x.stuck), ("short 300m CPU", Some(Want::default()), "its newest pod asks for enough"));
+    }
+
+    #[test]
+    fn asks_as_the_pod_got_them() {
+        let con = |n: &str, r: Value| json!({"name": n, "resources": r});
+        let req = |cpu: &str, mem: &str| json!({"requests": {"cpu": cpu, "memory": mem}});
+        let template = json!({"containers": [con("a", req("1", "1Gi")), con("b", json!({}))]});
+        let mesh = json!({"name": "mesh", "restartPolicy": "Always", "resources": req("10m", "16Mi")});
+        let setup = json!({"name": "setup", "resources": req("4", "8Gi")});
+        let p = json!({"spec": {"initContainers": [mesh, setup], "containers": [con("a", req("500m", "2Gi")), con("b", req("100m", "128Mi")), con("proxy", req("50m", "64Mi"))]}});
+        let a = asks_of(&template, &p);
+        assert_eq!(a.own, vec![(1000.0, 2048.0 * MI), (100.0, 128.0 * MI)]);
+        assert_eq!(a.whole, (1160.0, (2048.0 + 128.0 + 64.0 + 16.0) * MI));
+        assert_eq!(a.lacks(), vec![(false, false), (false, false)]);
+        // Nothing was filled in: that container has no requests.
+        let bare = json!({"spec": template});
+        assert_eq!(no_request(&asks_of(&template, &bare).lacks()), vec!["1 of 2 containers without requests"]);
+        assert_eq!(no_request(&[(true, false), (false, true)]), vec!["1 of 2 containers without a CPU request", "1 of 2 containers without a memory request"]);
+        // On the pod as a whole: that's what counts, and no container lacks any.
+        let mut one = template.clone();
+        one["resources"] = req("2", "4Gi");
+        let a = asks_of(&one, &json!({"spec": one}));
+        assert_eq!((a.whole, a.all()), ((2000.0, 4096.0 * MI), (2000.0, 4096.0 * MI)));
+        assert!(no_request(&a.lacks()).is_empty());
+    }
+
+    #[test]
+    fn limits_from_the_template_or_the_pods() {
+        let con = |cpu: &str, mem: &str| json!({"name": "a", "resources": {"limits": {"cpu": cpu, "memory": mem}}});
+        let p = |c: Value| json!({"spec": {"containers": [{"name": "proxy", "resources": {"limits": {"cpu": "1m", "memory": "1Mi"}}}, c]}});
+        let (x, y, none) = (p(con("500m", "512Mi")), p(con("1", "256Mi")), p(json!({"name": "a"})));
+        let pods = [&none, &x, &y];
+        assert_eq!(limit_of(&json!({"name": "a"}), &pods), (500.0, 256.0 * MI));
+        // What the template says goes first, each on its own.
+        assert_eq!(limit_of(&con("2", ""), &pods), (2000.0, 256.0 * MI));
+        assert_eq!(limit_of(&json!({"name": "a"}), &[&none]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_question_says_what_happens() {
+        let q = request_question(Kind::DaemonSets, "agent", "memory 64Mi", false, false);
+        assert!(q.starts_with("Set the requests of daemon set “agent” to memory 64Mi? Its pods are replaced.") && q.contains("Git") && !q.contains("quota"), "{q}");
+        let q = request_question(Kind::DaemonSets, "agent", "memory 64Mi", true, true);
+        assert!(q.contains("until somebody deletes it") && !q.contains("are replaced") && q.contains("quota") && q.contains("nodes"), "{q}");
     }
 
     #[test]
