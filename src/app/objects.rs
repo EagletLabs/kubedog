@@ -640,10 +640,17 @@ impl KubedogApp {
                 let m = self.metrics.get(&sel.ctx);
                 let (c, mem) = pods.iter().filter_map(|p| m?.pods.get(&(sel.name.clone(), name_of(p).to_string()))).fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
                 let count = |k: Kind| match self.missing(&sel.ctx, k) { Some(_) => "-".to_string(), None => self.refs(&sel.ctx, k, &sel.name).map(|l| l.len().to_string()).unwrap_or("-".into()) };
-                f.push(Fact::new("Pods", count(Kind::Pods)));
+                // A count is a way to the things counted: that list, narrowed to this namespace.
+                let fact = |label: &str, k: Kind| {
+                    let n = count(k);
+                    let any = n != "-" && n != "0";
+                    let f = Fact::new(label, n);
+                    if any { f.to(Selected::list_of(&sel.ctx, k, &sel.name)) } else { f }
+                };
+                f.push(fact("Pods", Kind::Pods));
                 f.push(Fact::new("Usage", if c + mem > 0.0 { format!("{} CPU, {}", hive::cores(c), gib(mem)) } else { "-".into() }));
                 for (l, k) in [("Deployments", Kind::Deployments), ("StatefulSets", Kind::StatefulSets), ("DaemonSets", Kind::DaemonSets), ("Services", Kind::Services), ("Volume claims", Kind::PersistentVolumeClaims)] {
-                    f.push(Fact::new(l, count(k)));
+                    f.push(fact(l, k));
                 }
                 for (l, k) in [("Requester", "openshift.io/requester"), ("Description", "openshift.io/description")] {
                     if let Some(v) = md["annotations"][k].as_str().filter(|v| !v.is_empty()) {

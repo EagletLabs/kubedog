@@ -207,6 +207,8 @@ The short version is in the [README](../README.md). This is the whole list.
     nodes would take it); Storage (disks and `df`); Files (a read-only explorer that runs `ls` and
     `head` in the container after a click); and What if (it's deleted, its node fails, its memory keeps
     growing, its configuration changes).
+  - **Namespaces:** the counts of pods, deployments, stateful sets, daemon sets, services and volume claims are
+    links: one opens that list, narrowed to this namespace (and this cluster), with an empty filter box.
   - **Nodes:** gauges, usage history, allocation, the busiest pods, pods per namespace, conditions
     and taints.
   - **Secrets:** the list holds names, types and key names only; Kubedog never gets the values for it. The

@@ -378,6 +378,16 @@ struct Selected {
 }
 
 impl Selected {
+    /// Not one object: the list of a kind in a namespace. An object always has a name.
+    fn list_of(ctx: &str, kind: Kind, ns: &str) -> Selected {
+        Selected { ctx: ctx.into(), kind, ns: ns.into(), name: String::new() }
+    }
+    fn is_list(&self) -> bool {
+        self.name.is_empty()
+    }
+}
+
+impl Selected {
     fn key(&self) -> String {
         format!("{}|{:?}|{}|{}", self.ctx, self.kind, self.ns, self.name)
     }
@@ -4981,6 +4991,14 @@ impl KubedogApp {
 
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
         if view == View::Hive && self.power_off("hive") {
+            return;
+        }
+        if let Some(to) = selected.as_ref().filter(|s| s.is_list()) {
+            self.navigate(view, None);
+            // The list shows what was counted: that namespace, of that cluster, with nothing typed in the filter.
+            self.search.clear();
+            self.set_ns_choice(vec![to.ns.clone()]);
+            self.ns_ctx = (self.active.len() > 1).then(|| to.ctx.clone());
             return;
         }
         let view = self.keda_alias(view);

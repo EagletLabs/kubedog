@@ -114,7 +114,11 @@ pub(super) fn show(ui: &mut Ui, f: &Face, side: Side) -> Option<Selected> {
             label_at(ui, ui.painter(), r.left_top() + egui::vec2(0.0, u(29.0)), &x.text, 14.0, x.col, r.width() - 6.0);
             let resp = ui.interact(r, ui.id().with(("fact", i)), if x.to.is_some() { Sense::click() } else { Sense::hover() });
             let resp = if x.to.is_some() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-            if resp.on_hover_text(&x.text).clicked() {
+            let tip = match &x.to {
+                Some(t) if t.is_list() => format!("Show the {} in {}", x.label.to_lowercase(), t.ns),
+                _ => x.text.clone(),
+            };
+            if resp.on_hover_text(tip).clicked() {
                 open = x.to.clone();
             }
         });

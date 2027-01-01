@@ -317,4 +317,19 @@ mod tests {
         a.connect_with(&v(&["a", "b", "c"]));
         assert_eq!((a.active.len(), a.aside.len()), (3, 0));
     }
+
+    #[test]
+    fn a_count_on_a_namespace_opens_that_list_in_that_namespace() {
+        let mut a = app(&["a", "b"]);
+        a.search = "api".into();
+        let page = Selected { ctx: "b".into(), kind: Kind::Namespaces, ns: String::new(), name: "shop".into() };
+        a.navigate(View::Resource(Kind::Namespaces), Some(page.clone()));
+        a.navigate(View::Resource(Kind::Deployments), Some(Selected::list_of("b", Kind::Deployments, "shop")));
+        assert!(a.view == View::Resource(Kind::Deployments) && a.selected.is_none());
+        assert_eq!(a.ns_filter.as_deref(), Some("shop"));
+        assert_eq!(a.ns_ctx.as_deref(), Some("b"));
+        assert!(a.search.is_empty());
+        a.go_back();
+        assert_eq!(a.selected, Some(page));
+    }
 }
