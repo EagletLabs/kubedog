@@ -437,7 +437,8 @@ impl KubedogApp {
         grid(ui, tiles.len(), u(170.0), u(112.0), 14.0, |ui, i, r| {
             let t = &tiles[i];
             let asked = asked(i);
-            let more = asked.as_ref().map(|(f, _)| (format!("{:.0}% reserved", f * 100.0), if *f >= 0.9 { WARNING() } else { TEXT_MUTED() }));
+            // Amber from what it says, so "90%" always is.
+            let more = asked.as_ref().map(|(f, _)| (f * 100.0).round_ties_even()).map(|n| (format!("{n:.0}% reserved"), if n >= 90.0 { WARNING() } else { TEXT_MUTED() }));
             let mut tip = match pages[i].0 {
                 // The tile may be too narrow for all of it.
                 View::Resource(Kind::Events) if event_note.is_some() => {

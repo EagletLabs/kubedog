@@ -215,6 +215,14 @@ impl KubedogApp {
         }
     }
 
+    /// As `missing`, and also when reading it failed and nothing of it is known: such a list looks read and empty.
+    pub(super) fn unread(&self, ctx: &str, kind: Kind) -> Option<String> {
+        self.missing(ctx, kind).or_else(|| {
+            let l = self.lists.get(&Self::list_key(ctx, kind))?;
+            (l.items.is_empty() && l.error.is_some()).then(|| format!("{} couldn't be read", kind.label()))
+        })
+    }
+
     /// The pods a workload runs.
     pub(super) fn pods_of<'a>(&'a self, sel: &Selected, o: &Value) -> Option<Vec<&'a Value>> {
         let mut pods = self.refs(&sel.ctx, Kind::Pods, &sel.ns)?;
