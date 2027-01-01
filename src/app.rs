@@ -4383,9 +4383,14 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str, suffix: Option<&str>) -> b
 /// The same with a star at its right end when `star` is given: shown under the mouse, and always when it's on
 /// (`Some(true)`). Returns (the entry was clicked, the star was).
 fn nav_item_star(ui: &mut Ui, selected: bool, label: &str, suffix: Option<&str>, star: Option<bool>) -> (bool, bool) {
-    let h = u(25.5);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
-    let bg = if selected {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(25.5)), Sense::click());
+    nav_row(ui, rect, &resp, selected, label, suffix, star)
+}
+
+/// Draws a sidebar entry in a space already taken, for a caller with its own sense or id.
+fn nav_row(ui: &mut Ui, rect: egui::Rect, resp: &egui::Response, selected: bool, label: &str, suffix: Option<&str>, star: Option<bool>) -> (bool, bool) {
+    let h = rect.height();
+    let bg = if selected || resp.dragged() {
         BG_SELECTED()
     } else if resp.hovered() {
         BG_HOVER()

@@ -54,6 +54,17 @@ impl KubedogApp {
         self.save();
     }
 
+    /// Puts one favorite where another stands. Those this cluster doesn't show keep their place between them.
+    fn move_fav(&mut self, key: &str, to: &str) {
+        let at = |k: &str| self.favorites().iter().position(|f| f.0 == k);
+        let (Some(from), Some(to)) = (at(key), at(to)) else { return };
+        if from != to {
+            let l = self.favorites_mut();
+            let x = l.remove(from);
+            l.insert(to, x);
+        }
+    }
+
     /// Opens a page the way its own place in the sidebar does.
     pub(super) fn go_page(&mut self, v: View) {
         match v {
@@ -77,20 +88,39 @@ impl KubedogApp {
         }
     }
 
-    /// The Favorites part of the sidebar: the starred pages, in the order they were starred.
+    /// The Favorites part of the sidebar: the starred pages. New ones go last; drag one to move it.
     pub(super) fn sidebar_favs(&mut self, ui: &mut Ui) {
         let l: Vec<(String, String, View)> = self.favorites().iter().filter_map(|(k, n)| Some((k.clone(), n.clone(), self.fav_view(k)?))).collect();
         if l.is_empty() || !self.group_header(ui, "Favorites", "★") {
             return;
         }
+        let mut rows: Vec<(String, egui::Rect)> = vec![];
+        let (mut held, mut dropped) = (None, false);
         for (key, label, v) in l {
             let on = self.view == v && self.selected.is_none() && (!matches!(v, View::Custom(_)) || self.custom_sel.is_none());
-            let (go, star) = nav_item_star(ui, on, &label, None, Some(true));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(25.5)), Sense::hover());
+            // Named after the page, so it stays the same row while it moves.
+            let resp = ui.interact(rect, ui.id().with(("fav", &key)), Sense::click_and_drag());
+            let (go, star) = nav_row(ui, rect, &resp, on, &label, None, Some(true));
+            if resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                held = resp.interact_pointer_pos().map(|p| (key.clone(), p.y));
+            }
+            dropped |= resp.drag_stopped();
+            rows.push((key.clone(), rect));
             if star {
                 self.toggle_fav(&key, &label);
             } else if go {
                 self.go_page(v);
             }
+        }
+        if let Some((key, y)) = held {
+            if let Some((to, _)) = rows.iter().find(|r| y < r.1.bottom()).or(rows.last()) {
+                self.move_fav(&key, to);
+            }
+        }
+        if dropped {
+            self.save();
         }
         ui.add_space(14.0);
     }
@@ -108,6 +138,44 @@ mod tests {
         let p = Prefs { fav_pages: vec![("Pods".into(), "Pods".into()), ("crd:clusters.postgresql.cnpg.io".into(), "Cluster".into())], ..Default::default() };
         let back = prefs_from_json(&prefs_to_json(&p));
         assert_eq!(back.fav_pages, p.fav_pages);
+    }
+
+    #[test]
+    fn dragging_a_favorite_moves_it() {
+        let ctx = egui::Context::default();
+        let mut a = KubedogApp::new(ctx.clone(), Some("none".into()));
+        let names = |a: &KubedogApp| a.favorites().iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+        a.favorites_mut().clear();
+        // The second is not in this cluster, so it isn't shown.
+        for k in ["Pods", "crd:nothing.example.com", "Helm", "ClusterOverview"] {
+            let k = if k.starts_with("crd:") { k.to_string() } else { view_name(view_from_name(k).unwrap_or(View::Helm)) };
+            a.favorites_mut().push((k.clone(), k));
+        }
+        let was = names(&a);
+        let frame = |a: &mut KubedogApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 600.0))), events, ..Default::default() };
+            let mut rows = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                rows = ui.cursor().top();
+                a.sidebar_favs(ui);
+            });
+            out.textures_delta.clear();
+            rows
+        };
+        let top = frame(&mut a, vec![]);
+        // The middle of the n-th row under the heading.
+        let row = |n: f32| {
+            let s = ctx.global_style().spacing.item_spacing.y;
+            egui::pos2(60.0, top + u(26.0) + s + n * (u(25.5) + s) + u(25.5) / 2.0)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (from, to) = (row(2.0), row(0.0));
+        frame(&mut a, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut a, vec![button(from, true)]);
+        frame(&mut a, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut a, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut a, vec![button(to, false)]);
+        assert_eq!(names(&a), [&was[3], &was[0], &was[1], &was[2]].map(|s| s.clone()));
     }
 
     #[test]
