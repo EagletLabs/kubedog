@@ -130,7 +130,7 @@ platform-specific.
 | `src/app/alerts.rs` | Monitoring > Alerts: firing alerts by the workload they're about, what each means and what to do |
 | `src/app/monitoring.rs` | Monitoring: one sidebar entry and one page with the tabs Alerts, Prometheus (`opnet.rs`) and Nodes (`grafana.rs`); which tabs there are (`prom`, `grafana` switches), the old pages as their tabs, search and favourites |
 | `src/app/nodeloss.rs` | Readiness > Drain: can the cluster lose any one node, apps with all pods on one node |
-| `src/app/efficiency.rs` | Readiness > Efficiency: CPU and memory in use, reserved but idle, never reserved; namespaces by what they don't use; suggestions only from a day in Prometheus |
+| `src/app/efficiency.rs` | Readiness > Efficiency: CPU and memory in use, reserved but idle, never reserved; namespaces by what they don't use; who asks for too much or too little; suggestions only from a day in Prometheus |
 | `src/app/gpuwait.rs` | GPU page: why a pod or device claim waits for a GPU (none left or none fits), device claims, slices and classes |
 | `src/app/oldconfig.rs` | Pods running old config: Readiness > Old config and the card on a workload's page |
 | `src/app/shells.rs` | Shell: terminals set up for a cluster, the question before changes, the ready commands |

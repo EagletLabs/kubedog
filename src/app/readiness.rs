@@ -1,6 +1,7 @@
 //! Readiness: before an upgrade, before a drain, what expires, what's wasted, and old config. Everything is read;
 //! what can be changed from here goes through the lock. (Who may do what, and what's unsafe, are in Security.)
 
+use super::efficiency::{too_little, Want};
 use super::face::{many, Face, Fact, Side};
 use super::incident::{chip_button, tab_strip};
 use super::ops::{ns_of, obj, table, text, worst_first, Item};
@@ -193,6 +194,9 @@ pub(super) fn unsafe_bits(p: &Value) -> Vec<(u32, String)> {
     }
     v
 }
+
+/// A workload whose requests could change: its weight in the order, its cells, and the command when there is one.
+type Resize = (f64, Item, Option<(Selected, Vec<String>)>);
 
 /// A round figure with half as much again on top: (cpu m, memory Mi).
 pub(super) fn suggest(cpu: f64, mem: f64) -> (i64, i64) {
@@ -602,23 +606,59 @@ impl KubedogApp {
         go
     }
 
+    /// Workloads with what they ask for, their peak and a request to set, with Copy and Apply (in `act`) where there
+    /// is one. `what` goes before the second column.
+    fn request_rows(&self, ui: &mut Ui, title: &str, sub: &str, what: &str, rows: &[Resize], act: &mut Option<(Selected, Vec<String>, String)>) -> Option<Go> {
+        let q = self.search_words();
+        let mut go = None;
+        card(ui, |ui| {
+            panel(ui, title, sub);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if rows.is_empty() {
+                said(ui, "None, or no usage read yet.", TEXT_SUBTLE());
+            }
+            for (_, it, args) in rows.iter().filter(|s| q.is_empty() || s.1.cells[0].to_lowercase().contains(&q)).take(60) {
+                let (r, resp) = dash::line(ui, u(32.0), true);
+                let w = r.width() - u(190.0);
+                for (i, (x, wd)) in [(0.0, 0.25), (0.26, 0.2), (0.47, 0.2), (0.68, 0.17), (0.86, 0.14)].iter().enumerate() {
+                    let pre = ["", what, "asks ", "peak ", ""][i];
+                    // Without buttons, the last column has their room too.
+                    let room = if i == 4 && args.is_none() { r.right() - (r.left() + w * x) } else { w * wd - 8.0 };
+                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + w * x, r.center().y), &format!("{pre}{}", it.cells[i]), if i == 0 { 13.0 } else { 12.0 }, if i == 0 { PRIMARY_TEXT() } else { TEXT_MUTED() }, room);
+                }
+                if resp.on_hover_text(format!("{}\n{what}{}\nasks {}\npeak {}\nfrom {}", it.cells[0], it.cells[1], it.cells[2], it.cells[3], it.cells[5])).clicked() {
+                    go = it.go.clone();
+                }
+                if let Some((s, a)) = args {
+                    let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(184.0), r.top() + 3.0), egui::vec2(u(184.0), u(26.0)));
+                    let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(b).layout(Layout::right_to_left(Align::Center)));
+                    if button(&mut ui2, "Apply", false, false) {
+                        *act = Some((s.clone(), a.clone(), it.cells[4].clone()));
+                    }
+                    if button(&mut ui2, "Copy", false, false) {
+                        ui2.ctx().copy_text(format!("kubectl {}", a.iter().map(|x| if x.contains(' ') { sh_quote(x) } else { x.clone() }).collect::<Vec<_>>().join(" ")));
+                    }
+                }
+            }
+        });
+        go
+    }
+
     fn waste(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
         let now = kube::now_secs();
-        let mut sizes: Vec<(f64, Item, Option<(Selected, Vec<String>)>)> = vec![];
+        let mut sizes: Vec<Resize> = vec![];
+        let mut little: Vec<Resize> = vec![];
         let mut idle: Vec<Item> = vec![];
         let (mut free_cpu, mut free_mem, mut free_disk) = (0.0, 0.0, 0.0);
         for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
             let pre = if self.active.len() > 1 { format!("{} · ", ctx_label(c)) } else { String::new() };
             let m = self.metrics.get(c);
-            for k in [Kind::Deployments, Kind::StatefulSets] {
+            for k in [Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets] {
                 for o in self.refs(c, k, "").unwrap_or_default().into_iter().filter(|o| self.ns_ok(ns_of(o))) {
                     let s = Selected { ctx: c.clone(), kind: k, ns: ns_of(o).into(), name: name_of(o).into() };
                     let cs = workload::pod_spec(k, o)["containers"].as_array().cloned().unwrap_or_default();
                     let req = cs.iter().map(pod::asks).fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.2));
-                    if req.0 <= 0.0 && req.1 <= 0.0 {
-                        continue;
-                    }
                     // Its busiest pod, over what Kubedog has seen.
                     let pods = self.pods_of(&s, o).unwrap_or_default();
                     let mut peak = (0.0f64, 0.0f64);
@@ -641,7 +681,27 @@ impl KubedogApp {
                     if let Ok(d) = &day {
                         peak = (peak.0.max(d.0), peak.1.max(d.1));
                     }
-                    if peak.1 <= 0.0 {
+                    let set = |w: &Want| {
+                        let a: Vec<String> = ["--context", c, "-n", ns_of(o), "set", "resources", &format!("{}/{}", k.resource(), name_of(o)), "-c", cs[0]["name"].as_str().unwrap_or(""), &w.arg()].iter().map(|x| x.to_string()).collect();
+                        (s.clone(), a)
+                    };
+                    let title = format!("{pre}{}/{}", ns_of(o), name_of(o));
+                    let pair = |x: (f64, f64)| format!("{} CPU, {}", hive::cores(x.0), gib(x.1));
+                    let several = matches!(&day, Err(e) if e == "several containers");
+                    let no_day = || if several { "several containers".to_string() } else { "needs a day of history from Prometheus".into() };
+                    let from = match &day { Ok(_) => "the past day in Prometheus".into(), Err(_) if several => many(reads as i64, "reading"), Err(e) => format!("{}; no suggestion: {e}", many(reads as i64, "reading")) };
+                    // Too little: what its pods really ask for, as a LimitRange fills in what the workload leaves out.
+                    let given = pods.first().map(|p| p["spec"]["containers"].as_array().into_iter().flatten().filter(|x| cs.iter().any(|y| y["name"] == x["name"])).map(pod::asks).fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.2))).unwrap_or_default();
+                    let has = (if req.0 > 0.0 { req.0 } else { given.0 }, if req.1 > 0.0 { req.1 } else { given.1 });
+                    if let Some((why, gap)) = too_little(has, day.as_ref().ok().map(|d| d.0), peak, pods.len()) {
+                        let lim = cs.first().map(pod::asks).map(|x| (x.1, x.3)).unwrap_or_default();
+                        let want = day.as_ref().ok().map(|d| Want::more(has, lim, (d.0, peak.1), suggest(d.0, peak.1)));
+                        let to = match &want { Some(w) if w.is_none() => "raise its limit first".into(), Some(w) => w.words(), None => no_day() };
+                        let asks = match (has.0 > 0.0, has.1 > 0.0) { (true, true) => pair(has), (true, false) => format!("{} CPU", hive::cores(has.0)), (false, true) => gib(has.1), _ => "nothing".into() };
+                        let used = if peak.1 > 0.0 { pair(peak) } else { "not read".into() };
+                        little.push((gap.1 + gap.0 * 1_000_000.0, Item::new(Tone::Warning, vec![title.clone(), why, asks, used, to, from.clone()]).go(Some(Go::Object(s.clone()))), want.filter(|w| !w.is_none()).map(|w| set(&w))));
+                    }
+                    if peak.1 <= 0.0 || (req.0 <= 0.0 && req.1 <= 0.0) {
                         continue;
                     }
                     let (sc, sm) = match &day { Ok(d) => suggest(d.0, d.1), Err(_) => suggest(peak.0, peak.1) };
@@ -651,13 +711,10 @@ impl KubedogApp {
                     }
                     free_cpu += save.0;
                     free_mem += save.1;
-                    let args = day.is_ok().then(|| {
-                        let ask_c = if req.0 > sc as f64 { format!("cpu={sc}m") } else { format!("cpu={}m", req.0 as i64) };
-                        let ask_m = if req.1 > sm as f64 * 1048576.0 { format!("memory={sm}Mi") } else { format!("memory={}Mi", (req.1 / 1048576.0) as i64) };
-                        let a: Vec<String> = ["--context", c, "-n", ns_of(o), "set", "resources", &format!("{}/{}", k.resource(), name_of(o)), "-c", cs[0]["name"].as_str().unwrap_or(""), &format!("--requests={ask_c},{ask_m}")].iter().map(|x| x.to_string()).collect();
-                        (s.clone(), a)
-                    });
-                    sizes.push((save.1 + save.0 * 1_000_000.0, Item::new(Tone::Warning, vec![format!("{pre}{}/{}", ns_of(o), name_of(o)), format!("{} CPU, {}", hive::cores(save.0), gib(save.1)), format!("{} CPU, {}", hive::cores(req.0), gib(req.1)), format!("{} CPU, {}", hive::cores(peak.0), gib(peak.1)), match &day { Ok(_) => format!("{sc}m, {sm}Mi"), Err(e) if e == "several containers" => e.clone(), Err(_) => "needs a day of history from Prometheus".into() }, match &day { Ok(_) => "the past day in Prometheus".into(), Err(e) if e == "several containers" => many(reads as i64, "reading"), Err(e) => format!("{}; no suggestion: {e}", many(reads as i64, "reading")) }]).go(Some(Go::Object(s))), args));
+                    let want = Want::less(req, (sc, sm));
+                    let to = if day.is_ok() { want.words() } else { no_day() };
+                    let args = day.is_ok().then(|| set(&want));
+                    sizes.push((save.1 + save.0 * 1_000_000.0, Item::new(Tone::Warning, vec![title, pair(save), pair(req), pair(peak), to, from]).go(Some(Go::Object(s.clone()))), args));
                 }
             }
             // Disks nothing mounts.
@@ -736,44 +793,18 @@ impl KubedogApp {
                 }
             }
         }
-        sizes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cells.cmp(&b.1.cells)));
+        for l in [&mut sizes, &mut little] {
+            l.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cells.cmp(&b.1.cells)));
+        }
         let gone = self.not_read(&[Kind::Pods, Kind::Deployments, Kind::PersistentVolumeClaims, Kind::ConfigMaps]);
-        face::show(ui, &Face { tone: if sizes.is_empty() && idle.is_empty() { Tone::Success } else { Tone::Info }, head: format!("{} CPU, {} memory and {} disk could be freed", hive::cores(free_cpu), gib(free_mem), gib(free_disk)), sub: "requests from the past day in Prometheus where Kubedog can read one, else from the highest use it has seen, with half as much again on top".into(), notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![Fact::new("Ask for too much", sizes.len().to_string()), Fact::new("Seem unused", idle.len().to_string())] }, Side::None);
+        face::show(ui, &Face { tone: if sizes.is_empty() && little.is_empty() && idle.is_empty() { Tone::Success } else { Tone::Info }, head: format!("{} CPU, {} memory and {} disk could be freed", hive::cores(free_cpu), gib(free_mem), gib(free_disk)), sub: "requests from the past day in Prometheus where Kubedog can read one, else from the highest use it has seen, with half as much again on top".into(), notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![Fact::new("Ask for too much", sizes.len().to_string()), Fact::new("Ask for too little", little.len().to_string()), Fact::new("Seem unused", idle.len().to_string())] }, Side::None);
         ui.add_space(10.0);
         go = self.efficiency_top(ui).or(go);
         // Requests, with a button each.
-        let q = self.search_words();
         let mut act: Option<(Selected, Vec<String>, String)> = None;
-        card(ui, |ui| {
-            panel(ui, &format!("Ask for more than they use ({})", sizes.len()), "a request is suggested only from a whole day of history in Prometheus; Apply asks first, pods are replaced one by one, and Git may put the old ones back");
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if sizes.is_empty() {
-                said(ui, "None, or no usage read yet.", TEXT_SUBTLE());
-            }
-            for (_, it, args) in sizes.iter().filter(|s| q.is_empty() || s.1.cells[0].to_lowercase().contains(&q)).take(60) {
-                let (r, resp) = dash::line(ui, u(32.0), true);
-                let w = r.width() - u(190.0);
-                for (i, (x, wd)) in [(0.0, 0.32), (0.33, 0.2), (0.54, 0.17), (0.72, 0.15), (0.88, 0.12)].iter().enumerate() {
-                    let pre = ["", "frees ", "asks ", "peak ", ""][i];
-                    // Without buttons, the last column has their room too.
-                    let room = if i == 4 && args.is_none() { r.right() - (r.left() + w * x) } else { w * wd - 8.0 };
-                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + w * x, r.center().y), &format!("{pre}{}", it.cells[i]), if i == 0 { 13.0 } else { 12.0 }, if i == 0 { PRIMARY_TEXT() } else { TEXT_MUTED() }, room);
-                }
-                if resp.on_hover_text(format!("{}\nfrom {}", it.cells[0], it.cells[5])).clicked() {
-                    go = it.go.clone();
-                }
-                if let Some((s, a)) = args {
-                    let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(184.0), r.top() + 3.0), egui::vec2(u(184.0), u(26.0)));
-                    let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(b).layout(Layout::right_to_left(Align::Center)));
-                    if button(&mut ui2, "Apply", false, false) {
-                        act = Some((s.clone(), a.clone(), it.cells[4].clone()));
-                    }
-                    if button(&mut ui2, "Copy", false, false) {
-                        ui2.ctx().copy_text(format!("kubectl {}", a.iter().map(|x| if x.contains(' ') { sh_quote(x) } else { x.clone() }).collect::<Vec<_>>().join(" ")));
-                    }
-                }
-            }
-        });
+        go = self.request_rows(ui, &format!("Ask for more than they use ({})", sizes.len()), "a request is suggested only from a whole day of history in Prometheus; Apply asks first, pods are replaced one by one, and Git may put the old ones back", "frees ", &sizes, &mut act).or(go);
+        ui.add_space(10.0);
+        go = self.request_rows(ui, &format!("Ask for less than they use ({})", little.len()), "the scheduler leaves them too little room, and they're among the first to go when a node runs short of memory", "", &little, &mut act).or(go);
         self.day_note(ui);
         if let Some((s, a, w)) = act {
             let body = format!("Set the requests of {} “{}” to {w}? Its pods are replaced.", s.kind.singular(), s.name);

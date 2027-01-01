@@ -1,6 +1,7 @@
 //! Readiness > Efficiency: CPU and memory split into in use, reserved but idle, and never reserved; namespaces
 //! ranked by what they reserve and don't use; and a request suggested only from a day of history in Prometheus
-//! (through the cluster's Grafana, when the person set one up and logged in).
+//! (through the cluster's Grafana, when the person set one up and logged in), for workloads that ask for too much
+//! and for those that ask for too little or nothing.
 
 use super::dash::{at, line};
 use super::face::many;
@@ -86,7 +87,7 @@ pub(super) fn by_namespace(pods: &[PodFig]) -> Vec<NsIdle> {
 }
 
 /// Whether a pod was made for this workload, by its name: a deployment's pods are `name-<hash>-<5>`, a stateful
-/// set's `name-<n>`. Pods of the past day are gone, so their names are all there is.
+/// set's `name-<n>`, a daemon set's `name-<5>`. Pods of the past day are gone, so their names are all there is.
 pub(super) fn pod_of(kind: Kind, workload: &str, pod: &str) -> bool {
     let Some(rest) = pod.strip_prefix(workload).and_then(|r| r.strip_prefix('-')) else { return false };
     let alnum = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
@@ -96,8 +97,84 @@ pub(super) fn pod_of(kind: Kind, workload: &str, pod: &str) -> bool {
             Some((hash, tail)) => alnum(hash) && hash.len() <= 10 && alnum(tail) && tail.len() == 5,
             None => false,
         },
+        Kind::DaemonSets => alnum(rest) && rest.len() == 5,
         _ => false,
     }
+}
+
+/// New requests for a container: CPU in millicores, memory in Mi; None leaves that one as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Want {
+    pub cpu: Option<i64>,
+    pub mem: Option<i64>,
+}
+
+const MI: f64 = 1048576.0;
+
+impl Want {
+    /// Only what goes down.
+    pub fn less(req: (f64, f64), to: (i64, i64)) -> Want {
+        Want { cpu: (req.0 > to.0 as f64).then_some(to.0), mem: (req.1 > to.1 as f64 * MI).then_some(to.1) }
+    }
+
+    /// Only what is used more than it's asked for (or isn't asked for), and never above the limit (0 = none): the
+    /// API server refuses a request over its limit.
+    pub fn more(req: (f64, f64), limit: (f64, f64), used: (f64, f64), to: (i64, i64)) -> Want {
+        let up = |req: f64, limit: f64, used: f64, to: i64, unit: f64| {
+            let to = if limit > 0.0 { to.min((limit / unit) as i64) } else { to };
+            (used > req && to as f64 * unit > req).then_some(to)
+        };
+        Want { cpu: up(req.0, limit.0, used.0, to.0, 1.0), mem: up(req.1, limit.1, used.1, to.1, MI) }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.cpu.is_none() && self.mem.is_none()
+    }
+
+    pub fn words(&self) -> String {
+        match (self.cpu, self.mem) {
+            (Some(c), Some(m)) => format!("{c}m, {m}Mi"),
+            (Some(c), None) => format!("CPU {c}m"),
+            (None, Some(m)) => format!("memory {m}Mi"),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// For `kubectl set resources`, which leaves what isn't named.
+    pub fn arg(&self) -> String {
+        let l: Vec<String> = self.cpu.map(|c| format!("cpu={c}m")).into_iter().chain(self.mem.map(|m| format!("memory={m}Mi"))).collect();
+        format!("--requests={}", l.join(","))
+    }
+}
+
+/// Why a workload asks for too little, and how much its pods use beyond what they ask for (CPU, memory); None when
+/// it doesn't. CPU comes and goes, so it only counts from a day of history (`day_cpu`); memory from any reading.
+pub(super) fn too_little(req: (f64, f64), day_cpu: Option<f64>, peak: (f64, f64), pods: usize) -> Option<(String, (f64, f64))> {
+    if pods == 0 {
+        return None;
+    }
+    let over = |used: f64, req: f64| (used - req).max(0.0) * pods as f64;
+    let (no_cpu, no_mem) = (req.0 <= 0.0, req.1 <= 0.0);
+    let gap = (if no_cpu { over(peak.0, 0.0) } else { day_cpu.map(|c| over(c, req.0)).unwrap_or(0.0) }, over(peak.1, req.1));
+    let mut why: Vec<String> = vec![];
+    match (no_cpu, no_mem) {
+        (true, true) => why.push("no requests".into()),
+        (true, false) => why.push("no CPU request".into()),
+        (false, true) => why.push("no memory request".into()),
+        _ => {}
+    }
+    // Small differences are left out, as in the table of those that ask for too much.
+    let mut short: Vec<String> = vec![];
+    if !no_cpu && gap.0 >= 100.0 {
+        short.push(format!("{} CPU", hive::cores(gap.0)));
+    }
+    if !no_mem && gap.1 >= 256.0 * MI {
+        short.push(gib(gap.1));
+    }
+    if !short.is_empty() {
+        why.push(format!("short {}", short.join(", ")));
+    }
+    (!why.is_empty()).then(|| (why.join(", "), gap))
 }
 
 /// What the past day says of one container of a workload.
@@ -373,6 +450,41 @@ mod tests {
         assert!(pod_of(Kind::StatefulSets, "db", "db-12"));
         assert!(!pod_of(Kind::StatefulSets, "db", "db-x"));
         assert!(!pod_of(Kind::StatefulSets, "db", "dbx-1"));
+        assert!(pod_of(Kind::DaemonSets, "agent", "agent-x2k4p"));
+        assert!(!pod_of(Kind::DaemonSets, "agent", "agent-7d9f8c6b5d-x2k4p"));
+    }
+
+    #[test]
+    fn new_requests_only_for_what_changes() {
+        // Down: memory already asks for less than the suggestion, so it stays.
+        let w = Want::less((1000.0, 100.0 * MI), (200, 160));
+        assert_eq!((w.words().as_str(), w.arg().as_str()), ("CPU 200m", "--requests=cpu=200m"));
+        // A CPU request that isn't there isn't made 0.
+        assert_eq!(Want::less((0.0, 900.0 * MI), (200, 160)).arg(), "--requests=memory=160Mi");
+        // Up: both, then only memory, as CPU asks for enough.
+        assert_eq!(Want::more((0.0, 0.0), (0.0, 0.0), (100.0, 200.0 * MI), (150, 304)).arg(), "--requests=cpu=150m,memory=304Mi");
+        assert_eq!(Want::more((500.0, 100.0 * MI), (0.0, 0.0), (100.0, 200.0 * MI), (150, 304)).words(), "memory 304Mi");
+        // Used less than asked for: not raised, even if the margin would.
+        assert!(Want::more((120.0, 0.0), (0.0, 0.0), (100.0, 0.0), (150, 32)).is_none());
+        // Never above the limit, and nothing when the limit is what it asks for.
+        assert_eq!(Want::more((50.0, 100.0 * MI), (120.0, 256.0 * MI), (100.0, 200.0 * MI), (150, 304)).words(), "120m, 256Mi");
+        assert!(Want::more((100.0, 0.0), (100.0, 0.0), (110.0, 0.0), (170, 32)).is_none());
+    }
+
+    #[test]
+    fn asks_for_too_little() {
+        let gi = 1024.0 * MI;
+        let why = |r, d, p, n| too_little(r, d, p, n).map(|x| x.0);
+        assert_eq!(why((0.0, 0.0), None, (0.0, 0.0), 2).as_deref(), Some("no requests"));
+        assert_eq!(why((100.0, 0.0), None, (50.0, gi), 1).as_deref(), Some("no memory request"));
+        assert_eq!(why((0.0, gi), None, (50.0, 2.0 * gi), 1).as_deref(), Some(format!("no CPU request, short {}", gib(gi)).as_str()));
+        // Over two pods.
+        assert_eq!(too_little((100.0, gi), Some(600.0), (900.0, 2.0 * gi), 2).unwrap().1, (1000.0, 2.0 * gi));
+        // A burst of CPU without a day of history says nothing; nor does a small difference.
+        assert_eq!(why((100.0, gi), None, (900.0, gi), 1), None);
+        assert_eq!(why((100.0, gi), Some(150.0), (150.0, gi + 10.0 * MI), 1), None);
+        // Scaled to zero.
+        assert_eq!(why((0.0, 0.0), None, (0.0, 0.0), 0), None);
     }
 
     #[test]
