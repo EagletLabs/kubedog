@@ -397,9 +397,14 @@ The short version is in the [README](../README.md). This is the whole list.
     suggestion came after about ten minutes of Kubedog's own readings). Where only some namespaces are read, it says
     so, and what's never reserved isn't known; where nodes can't be read, neither.
     **Ask for less than they use** lists deployments, stateful sets and daemon sets without a CPU or memory request
-    (a default from a LimitRange counts as one), or whose pods use more than they ask for: memory from any reading,
-    CPU only from a whole day, as it comes in bursts. The suggestion is made the same way, never above the container's
-    limit, and only what has to change is set. With several containers a workload is listed without a suggestion.
+    (what a pod got from a LimitRange or an autoscaler counts as one), or whose pods use more than they ask for, each
+    pod's own shortage added: memory from any reading, CPU only from a whole day, as it comes in bursts; it says for
+    how many workloads CPU isn't judged. The suggestion is made the same way, from the container's own day, never above
+    its limit (also one that only its pods have, from a LimitRange), and only what has to change is set. With several
+    containers, or with requests set on the pod as a whole, a workload is listed without a suggestion. Apply's question
+    says what happens: pods with update strategy OnDelete keep the old requests until they're deleted, Git may put the
+    old values back, and more requests need room in the namespace's quota and on the nodes (Kubedog doesn't check
+    that). Lists that couldn't be read are named at the top and in these tables, never shown as "None".
   - **Ready to upgrade?** The top of the Upgrade tab gives one answer per cluster, made of five checks, each with
     what it found, why it matters and what to do, the worst first: *old APIs* (from the API server's own counters,
     read only after a click on "Check for old APIs in use"; one that goes in the next release is red, a later one
