@@ -43,8 +43,8 @@ signed with the "Developer ID Application" certificate in the keychain (found by
 comes as `Kubedog.app` in a `.dmg`; what that needs once is at the top of the script too. Notes for
 a release go in `plans/releasenotes/release-notes-<version>.md`. Names that must never appear in a program go, one per line, in
 `plans/never-publish.txt`; the script stops when it finds one. It also stops when a program holds the home folder,
-the source folder or the user's folder name, written with slashes, backslashes or underscores, in one or two bytes a
-letter. The Windows amd64 program is stripped of its symbols, as their names held the build folder's path.
+the source folder (including its resolved path) or `/Users/<name>/`, written with slashes, backslashes or underscores
+as UTF-8 or UTF-16. The Windows amd64 program is stripped of its symbols, as their names held the build folder's path.
 
 ## Platforms
 
