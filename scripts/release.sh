@@ -108,7 +108,11 @@ cargo zigbuild --release --locked --target "x86_64-unknown-linux-gnu.$GLIBC"
 say "Build: Linux, arm64"
 cargo zigbuild --release --locked --target "aarch64-unknown-linux-gnu.$GLIBC"
 say "Build: Windows, amd64"
-cargo build --release --locked --target x86_64-pc-windows-gnu
+# This target's linker tools name the import libraries after the full path of the build folder, written with
+# underscores, which --remap-path-prefix doesn't reach. Those names are symbols only, so the program is stripped.
+# The old program goes first, so one from an earlier build can't end up in a release.
+rm -f target/x86_64-pc-windows-gnu/release/kubedog.exe
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked --target x86_64-pc-windows-gnu
 say "Build: Windows, arm64"
 cargo zigbuild --release --locked --target aarch64-pc-windows-gnullvm
 
@@ -282,8 +286,19 @@ codesign -v target/aarch64-apple-darwin/release/kubedog || stop "the Mac build i
 PROGRAMS=(target/aarch64-apple-darwin/release/kubedog target/x86_64-unknown-linux-gnu/release/kubedog
           target/aarch64-unknown-linux-gnu/release/kubedog target/x86_64-pc-windows-gnu/release/kubedog.exe
           target/aarch64-pc-windows-gnullvm/release/kubedog.exe)
+# The home folder, the source folder and /Users/<name>/, each written with slashes, backslashes or underscores.
+machine_paths() {
+    local LC_ALL=C path
+    for path in "$HOME" "$ROOT" "/Users/$USER/"; do
+        printf '%s\n' "$path" "${path//\//\\}" "${path//[^A-Za-z0-9]/_}"
+    done
+}
+MACHINE_PATHS="$(machine_paths)"   # made first, so a failure here stops the script
 for p in "${PROGRAMS[@]}" "${HELPERS[@]}"; do
-    if strings -a "$p" | grep -F -e "$HOME" -e "/Users/$USER/"; then stop "$p holds a path of this computer"; fi
+    # Without the zero bytes, text of two bytes a letter (UTF-16) reads like any other.
+    LC_ALL=C tr -d '\000' < "$p" | LC_ALL=C grep -a -c -F -e "$MACHINE_PATHS" >/dev/null && stop "$p holds a path of this computer"
+    status=("${PIPESTATUS[@]}")
+    [ "${status[*]}" = "0 1" ] || stop "Could not check $p for this computer's paths"
     if [ -s plans/never-publish.txt ]; then
         # The public project name overlaps a private name. Mask only the approved
         # branding, keeping the rest of each string available to the scanner.
