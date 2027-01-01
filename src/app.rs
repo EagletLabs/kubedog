@@ -6491,16 +6491,16 @@ impl KubedogApp {
                     let used = m.map(|m| m.nodes.values().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1)));
                     let mut req = [0.0f64; 3];
                     if let Some(p) = pods {
-                        for (o, r) in p.items.iter().zip(&p.rows) {
+                        for o in &p.items {
                             // What's over (evicted too) asks for nothing any more.
                             if matches!(o["status"]["phase"].as_str(), Some("Failed" | "Succeeded")) {
                                 continue;
                             }
-                            req[0] += r.req[0];
-                            req[1] += r.req[2];
                             req[2] += 1.0;
                         }
                     }
+                    // The same sum as on the tiles above.
+                    (req[0], req[1]) = self.reserved(c).unwrap_or_default();
                     ui.allocate_ui_with_layout(egui::vec2(u(380.0), u(290.0)), Layout::top_down(Align::Min), |ui| Frame::new()
                         .fill(BG_CARD())
                         .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
