@@ -46,24 +46,35 @@ pub(super) struct Update {
 
 /// One run of Homebrew: what it says while it works, and how it ended.
 struct Brew {
+    /// The line for this Kubedog when it started: while the app is replaced, its place says nothing.
+    line: &'static str,
     out: Arc<Mutex<String>>,
-    done: Arc<Mutex<Option<bool>>>,
+    /// With what is missing, when the old one was removed and the new one couldn't be installed.
+    done: Arc<Mutex<Option<(BrewState, Vec<brew::Move>)>>>,
 }
 
 /// How far Homebrew is.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum BrewState {
+pub(super) enum BrewState {
     No,
     Running,
     Done,
     Failed,
+    /// Done, and Kubedog comes from the new tap now.
+    Moved,
+    /// Updated from the old tap: the new one couldn't be used.
+    Stayed,
+    /// The move stopped, and what was installed is still there.
+    Kept,
+    /// The old one is removed and the new one isn't installed.
+    Gone,
 }
 
 /// What Homebrew is asked to do, one after the other: read its lists again (a version from today isn't in them
 /// yet), then update Kubedog and nothing else. Fixed words only; `line` is one of the two lines `how` gives.
-pub(super) fn brew_steps(line: &str) -> Vec<Vec<String>> {
+pub(super) fn brew_steps(line: &str) -> [Vec<String>; 2] {
     let upgrade: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
-    vec![vec!["update".into()], upgrade]
+    [vec!["update".into()], upgrade]
 }
 
 // A bare name is ambiguous when several taps publish Kubedog. Accept only a
@@ -487,15 +498,23 @@ impl KubedogApp {
                 Ok("running") => BrewState::Running,
                 Ok("done") => BrewState::Done,
                 Ok("failed") => BrewState::Failed,
+                Ok("moved") => BrewState::Moved,
+                Ok("stayed") => BrewState::Stayed,
+                Ok("kept") => BrewState::Kept,
+                Ok("gone") => BrewState::Gone,
                 _ => BrewState::No,
             };
         }
-        match self.update.brew.as_ref().map(|b| b.done.lock().ok().and_then(|d| *d)) {
+        match self.update.brew.as_ref().map(|b| b.done.lock().ok().and_then(|d| d.as_ref().map(|d| d.0))) {
             None => BrewState::No,
             Some(None) => BrewState::Running,
-            Some(Some(true)) => BrewState::Done,
-            Some(Some(false)) => BrewState::Failed,
+            Some(Some(state)) => state,
         }
+    }
+
+    /// What the last run of Homebrew left missing.
+    fn brew_gone(&self) -> Vec<brew::Move> {
+        self.update.brew.as_ref().and_then(|b| b.done.lock().ok()?.as_ref().map(|d| d.1.clone())).unwrap_or_default()
     }
 
     /// Starts Homebrew, after a click. Never in a screenshot.
@@ -503,7 +522,8 @@ impl KubedogApp {
         if self.screenshot.is_some() || self.brew_state() == BrewState::Running || self.airgapped() {
             return;
         }
-        let run = Brew { out: Arc::new(Mutex::new(String::new())), done: Arc::new(Mutex::new(None)) };
+        let gone = self.brew_gone();
+        let run = Brew { line, out: Arc::new(Mutex::new(String::new())), done: Arc::new(Mutex::new(None)) };
         let (out, done, ctx) = (run.out.clone(), run.done.clone(), self.egui_ctx.clone());
         self.update.brew = Some(run);
         let fail = |why: &str| {
@@ -511,15 +531,14 @@ impl KubedogApp {
                 *o = why.to_string();
             }
             if let Ok(mut d) = done.lock() {
-                *d = Some(false);
+                *d = Some((if gone.is_empty() { BrewState::Failed } else { BrewState::Gone }, gone.clone()));
             }
         };
-        let Some(brew) = crate::kube::find_program("brew") else { return fail("Homebrew (brew) wasn't found on this computer.") };
+        let Some(program) = crate::kube::find_program("brew") else { return fail("Homebrew (brew) wasn't found on this computer.") };
         // What Homebrew says goes to a file, not to Kubedog: closing Kubedog meanwhile doesn't stop it halfway.
         let log = std::env::temp_dir().join(format!("kubedog-homebrew-{}.log", std::process::id()));
-        let Ok(mut file) = std::fs::File::create(&log) else { return fail("A file for what Homebrew says couldn't be made.") };
+        let Ok(file) = std::fs::File::create(&log) else { return fail("A file for what Homebrew says couldn't be made.") };
         std::thread::spawn(move || {
-            use std::io::Write;
             let show = |out: &Arc<Mutex<String>>| {
                 // Only the end is kept, whatever is in it.
                 let bytes = std::fs::read(&log).unwrap_or_default();
@@ -539,48 +558,11 @@ impl KubedogApp {
                     steps[1][1] = name;
                 }
             }
-            let last = steps.len() - 1;
-            let mut ok = true;
-            for (i, args) in steps.into_iter().enumerate() {
-                let _ = writeln!(file, "brew {}", args.join(" "));
-                let mut c = std::process::Command::new(&brew);
-                crate::kube::quiet(&mut c);
-                c.args(&args).env("PATH", crate::kube::child_path()).env("HOMEBREW_NO_ENV_HINTS", "1").env("HOMEBREW_NO_COLOR", "1").env("NONINTERACTIVE", "1");
-                let (Ok(o), Ok(e)) = (file.try_clone(), file.try_clone()) else {
-                    ok = false;
-                    break;
-                };
-                c.stdin(std::process::Stdio::null()).stdout(o).stderr(e);
-                let mut child = match c.spawn() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = writeln!(file, "Homebrew couldn't be started: {e}");
-                        ok = false;
-                        break;
-                    }
-                };
-                let status = loop {
-                    match child.try_wait() {
-                        Ok(Some(s)) => break s.success(),
-                        Ok(None) => {
-                            show(&out);
-                            std::thread::sleep(std::time::Duration::from_millis(400));
-                        }
-                        Err(_) => break false,
-                    }
-                };
-                // Reading the lists again fails when any one source can't be reached; Kubedog's may be fine, so
-                // only the update itself decides.
-                if !status && i < last {
-                    let _ = writeln!(file, "Homebrew couldn't read all of its lists again; trying the update anyway.");
-                } else if !status {
-                    ok = false;
-                }
-            }
+            let end = brew::Run { brew: &program, file: &file, tick: &|| show(&out) }.go(&steps, gone);
             show(&out);
             let _ = std::fs::remove_file(&log);
             if let Ok(mut d) = done.lock() {
-                *d = Some(ok);
+                *d = Some(end);
             }
             ctx.request_repaint();
         });
@@ -606,8 +588,8 @@ impl KubedogApp {
     /// Where Homebrew installed Kubedog: a button that lets Homebrew update it, and the line to do it by hand.
     fn settings_brew(&mut self, ui: &mut Ui, line: &'static str, airgapped: bool) {
         let state = self.brew_state();
-        let by_hand = |ui: &mut Ui| {
-            ui.horizontal(|ui| {
+        let by_hand = |ui: &mut Ui, line: &str| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(line).monospace().size(z(13.0)).color(TEXT_DEFAULT()));
                 if button(ui, "Copy", false, false) {
                     ui.ctx().copy_text(line.to_string());
@@ -615,19 +597,19 @@ impl KubedogApp {
             });
         };
         match state {
-            BrewState::No | BrewState::Failed if airgapped => {
+            BrewState::No | BrewState::Failed | BrewState::Kept if airgapped => {
                 settings::hint(ui, "Homebrew installed this Kubedog. Close Kubedog and run this in a terminal:");
-                by_hand(ui);
+                by_hand(ui, line);
             }
             BrewState::No => {
-                settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; nothing else is updated. Kubedog keeps running meanwhile.");
+                settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; nothing else is updated. What came from the old tap, pezzking/tap, moves to the new one, eagletlabs/tap. Kubedog keeps running meanwhile.");
                 ui.add_space(4.0);
                 if button(ui, "Update with Homebrew", true, false) {
                     self.brew_start(line);
                 }
                 ui.add_space(6.0);
                 settings::hint(ui, "Or close Kubedog and run this in a terminal:");
-                by_hand(ui);
+                by_hand(ui, line);
             }
             BrewState::Running => {
                 ui.horizontal(|ui| {
@@ -635,8 +617,13 @@ impl KubedogApp {
                     ui.label(RichText::new("Homebrew is updating Kubedog. This can take a few minutes.").color(TEXT_DEFAULT()));
                 });
             }
-            BrewState::Done => {
-                work::said(ui, "Homebrew is done. The new Kubedog runs after a restart.", SUCCESS());
+            BrewState::Done | BrewState::Moved | BrewState::Stayed => {
+                let (text, color) = match state {
+                    BrewState::Moved => ("Homebrew is done. Kubedog now comes from the new tap, eagletlabs/tap, and no longer from pezzking/tap. Your settings are as they were. The new Kubedog runs after a restart.", SUCCESS()),
+                    BrewState::Stayed => ("Homebrew is done, but the new tap, eagletlabs/tap, couldn't be used: what came from pezzking/tap still does, and the next update tries the move again. The new Kubedog runs after a restart.", WARNING()),
+                    _ => ("Homebrew is done. The new Kubedog runs after a restart.", SUCCESS()),
+                };
+                work::said(ui, text, color);
                 ui.add_space(6.0);
                 if button(ui, "Restart Kubedog", true, false) {
                     self.restart();
@@ -646,10 +633,20 @@ impl KubedogApp {
                     work::said(ui, t, WARNING());
                 }
             }
-            BrewState::Failed => {
-                work::said(ui, "Homebrew didn't finish; nothing was changed by Kubedog. What it said is below. You can try again, or run the line in a terminal:", WARNING());
+            BrewState::Gone => {
+                work::said(ui, "Homebrew removed the old Kubedog but couldn't install the new one from eagletlabs/tap. Your settings are still there. Before you close Kubedog, try again, or run this in a terminal:", WARNING());
                 ui.add_space(6.0);
-                by_hand(ui);
+                let missing = self.brew_gone();
+                by_hand(ui, &if self.screenshot.is_some() { "brew install --cask eagletlabs/tap/kubedog-app".to_string() } else { brew::by_hand(&missing) });
+                ui.add_space(4.0);
+                if !airgapped && button(ui, "Try again", false, false) {
+                    self.brew_start(line);
+                }
+            }
+            BrewState::Failed | BrewState::Kept => {
+                work::said(ui, if state == BrewState::Kept { "Homebrew didn't finish the move to the new tap, eagletlabs/tap. Kubedog is still installed. What it said is below. You can try again, or run the line in a terminal:" } else { "Homebrew didn't finish; nothing was changed by Kubedog. What it said is below. You can try again, or run the line in a terminal:" }, WARNING());
+                ui.add_space(6.0);
+                by_hand(ui, line);
                 ui.add_space(4.0);
                 if button(ui, "Try again", false, false) {
                     self.brew_start(line);
@@ -724,7 +721,7 @@ impl KubedogApp {
                     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                     let cask = ["/opt/homebrew/Caskroom/kubedog-app", "/usr/local/Caskroom/kubedog-app"].iter().any(|d| std::path::Path::new(d).is_dir());
                     let shot_brew = self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_BREW").is_ok();
-                    match if shot_brew { How::Brew("brew upgrade --cask kubedog-app") } else { how(&exe, cask) } {
+                    match if let Some(b) = &self.update.brew { How::Brew(b.line) } else if shot_brew { How::Brew("brew upgrade --cask kubedog-app") } else { how(&exe, cask) } {
                         How::Brew(line) => self.settings_brew(ui, line, gap),
                         How::Page => {
                             settings::hint(ui, "The download page has the installer for Windows and the files for Linux and macOS. It opens in your browser.");
