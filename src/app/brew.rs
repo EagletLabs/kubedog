@@ -1,10 +1,12 @@
-//! What Homebrew does after a click on "Update with Homebrew": it updates Kubedog, and moves what came from the old
-//! tap to the new one. The new download is there before anything is removed.
+//! What Homebrew does: before any click it only gets a newer version ready (`ahead`: reads its lists, downloads).
+//! After a click on "Restart to update" or "Update with Homebrew" it updates Kubedog, and moves what came from the old
+//! tap to the new one (`go`). The new download is there before anything is removed.
 use super::update::BrewState;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 const OLD: &str = "pezzking/tap";
 const NEW: &str = "eagletlabs/tap";
@@ -153,6 +155,12 @@ impl End {
         self.restart && self.gone.is_empty() && self.stayed.is_empty() && self.behind.is_empty()
     }
 
+    /// Kubedog can start again by itself: nothing failed. What stayed did so by a rule (pinned, or a program that is at
+    /// the newest version), and there is nothing to do about it.
+    pub fn smooth(&self) -> bool {
+        self.restart && self.gone.is_empty() && self.behind.is_empty() && self.stayed.iter().all(|s| matches!(s.1, Why::Pinned | Why::Newest))
+    }
+
     /// What the person reads, above the buttons.
     pub fn words(&self) -> String {
         let state = self.state();
@@ -227,6 +235,8 @@ impl End {
 pub(super) struct Job {
     /// The line for this Kubedog when it started: while the app is replaced, its place says nothing.
     pub line: &'static str,
+    /// The click was on "Restart to update": Kubedog starts again by itself when it went well.
+    pub auto: bool,
     /// What the click before this one left missing.
     pub before: Vec<Move>,
     pub out: Arc<Mutex<String>>,
@@ -237,7 +247,7 @@ impl Job {
     /// The next click, after `last`: it takes over what is missing.
     pub fn next(last: Option<&Job>, line: &'static str) -> Job {
         let before = last.and_then(Job::ended).map(|e| e.gone).unwrap_or_default();
-        Job { line, before, out: Arc::default(), end: Arc::default() }
+        Job { line, auto: false, before, out: Arc::default(), end: Arc::default() }
     }
 
     pub fn ended(&self) -> Option<End> {
@@ -255,8 +265,45 @@ impl Job {
     }
 }
 
+/// Getting a newer version ready in the background, without a click.
+pub(super) struct Ahead {
+    pub version: String,
+    /// No further after the step that runs: a click came, or Kubedog may no longer ask the internet.
+    pub stop: Arc<AtomicBool>,
+    pub out: Arc<Mutex<String>>,
+    /// An error says why it isn't ready.
+    pub end: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
+impl Ahead {
+    pub fn new(version: String) -> Ahead {
+        Ahead { version, stop: Arc::default(), out: Arc::default(), end: Arc::default() }
+    }
+
+    pub fn ended(&self) -> Option<Result<(), String>> {
+        self.end.lock().ok()?.clone()
+    }
+}
+
+/// One Homebrew of Kubedog's at a time: what comes second says so (`waits`) and waits.
+pub(super) fn turn<'a>(one: &'a Mutex<()>, waits: &dyn Fn()) -> MutexGuard<'a, ()> {
+    match one.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            waits();
+            one.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    }
+}
+
+/// Which of the two a line updates.
+fn pack_in(mut words: impl Iterator<Item = impl AsRef<str>>) -> Pack {
+    if words.any(|a| a.as_ref() == "--cask") { Pack::App } else { Pack::Program }
+}
+
 /// Where the app is as Homebrew recorded it: a link next to its records.
-fn app_place(brew: &Path) -> PathBuf {
+pub(super) fn app_place(brew: &Path) -> PathBuf {
     let link = || {
         let versions = std::fs::read_dir(brew.parent()?.parent()?.join("Caskroom/kubedog-app")).ok()?;
         versions.flatten().find_map(|v| std::fs::read_link(v.path().join("Kubedog.app")).ok()).filter(|p| p.is_absolute())
@@ -274,10 +321,12 @@ pub(super) struct Run<'a> {
     pub file: &'a std::fs::File,
     pub tick: &'a dyn Fn(),
     pub here: Option<&'a str>,
+    /// The version the click is for was downloaded before it, from lists that were read then.
+    pub ready: bool,
 }
 
 impl Run<'_> {
-    fn note(&self, text: &str) {
+    pub fn note(&self, text: &str) {
         let mut f = self.file;
         let _ = writeln!(f, "{text}");
     }
@@ -319,6 +368,10 @@ impl Run<'_> {
     fn step(&self, args: &[String]) -> bool {
         self.note(&format!("brew {}", args.join(" ")));
         let mut c = Self::ready(self.brew);
+        if self.ready {
+            // Else `upgrade` reads all lists again by itself when the last time was a few minutes ago.
+            c.env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        }
         c.args(args);
         self.wait(c)
     }
@@ -340,6 +393,59 @@ impl Run<'_> {
     /// What is installed, each with its tap.
     fn installed(&self) -> Option<Vec<String>> {
         self.asked(&["list", "--full-name"])
+    }
+
+    /// Whether Homebrew's lists have `version` (or a later one) of it: a release can be on GitHub before it's in a tap.
+    fn lists(&self, pack: Pack, name: &str, version: &str) -> bool {
+        let Ok(o) = Self::ready(self.brew).args(["info", "--json=v2", pack.kind(), name]).output() else { return false };
+        if !o.status.success() {
+            self.note(String::from_utf8_lossy(&o.stderr).trim());
+        }
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+        let has = if pack == Pack::App { &v["casks"][0]["version"] } else { &v["formulae"][0]["versions"]["stable"] };
+        has.as_str().is_some_and(|h| h == version || super::update::newer(h, version))
+    }
+
+    /// Before any click: Homebrew reads its lists and downloads `version`, each Kubedog from the tap it comes from now.
+    /// Nothing is installed, removed, tapped or trusted. Both taps name the same file and Homebrew keeps downloads by
+    /// their address, so a move to the new tap finds it too.
+    pub fn ahead(&self, line: &str, version: &str, stop: &AtomicBool) -> Result<(), String> {
+        let go_on = || if stop.load(Relaxed) { Err("It was stopped.".to_string()) } else { Ok(()) };
+        go_on()?;
+        let runs = pack_in(line.split(' '));
+        let (Some(list), Some(pins)) = (self.installed(), self.asked(&["list", "--pinned"])) else { return Err("Homebrew couldn't say what is installed.".into()) };
+        let from = |p: Pack| [OLD, NEW].map(|t| p.from(t)).into_iter().find(|n| list.contains(n));
+        let Some(mine) = from(runs) else { return Err(format!("Homebrew didn't install this Kubedog from {NEW} or {OLD}.")) };
+        if runs.is_in(&pins) {
+            return Err("It is pinned in Homebrew.".into());
+        }
+        if let Some(why) = self.elsewhere(runs).filter(|_| runs == Pack::App) {
+            return Err(format!("Homebrew can't update this one: {}.", why.words()));
+        }
+        go_on()?;
+        self.note("brew update");
+        let mut c = Self::ready(self.brew);
+        // Nobody clicked: a private tap, read over ssh, must not make a key agent ask for a finger or a password.
+        c.env_remove("SSH_AUTH_SOCK").arg("update");
+        if !self.wait(c) {
+            self.note("Homebrew couldn't read all of its lists again; looking for the new version anyway.");
+        }
+        go_on()?;
+        if !self.lists(runs, &mine, version) {
+            return Err(format!("Homebrew doesn't have {version} yet, or can't read it."));
+        }
+        if !self.prepare(&["fetch", runs.kind(), &mine]) {
+            return Err("Homebrew couldn't download it.".into());
+        }
+        // The other one, where the click takes it along.
+        let other = if runs == Pack::App { Pack::Program } else { Pack::App };
+        let along = from(other).filter(|n| !other.is_in(&pins) && (other == Pack::Program || n.starts_with(OLD) && self.elsewhere(runs).is_none()));
+        if let Some(name) = along.filter(|_| !stop.load(Relaxed)) {
+            if !self.prepare(&["fetch", other.kind(), &name]) {
+                self.note(&format!("The download of {} waits for the click.", other.words()));
+            }
+        }
+        Ok(())
     }
 
     /// Why the app can't move: it isn't where Homebrew put it. Homebrew would clear its records and put a second one
@@ -389,7 +495,7 @@ impl Run<'_> {
         let [update, upgrade] = steps;
         let mut upgrade = upgrade.clone();
         let mut end = End::default();
-        let runs = if upgrade.iter().any(|a| a == "--cask") { Pack::App } else { Pack::Program };
+        let runs = pack_in(upgrade.iter());
         let list = self.installed();
         let has = |name: &String| list.as_ref().is_some_and(|l| l.contains(name));
         let old: Vec<Pack> = [Pack::App, Pack::Program].into_iter().filter(|p| has(&p.from(OLD))).collect();
@@ -426,8 +532,9 @@ impl Run<'_> {
         }
 
         // Reading the lists again fails when any one source can't be reached; Kubedog's may be fine, so only what
-        // comes after it decides.
-        if !self.step(update) {
+        // comes after it decides. Not again when that was done before the click, except for a move: the new tap can be
+        // there already, with older lists.
+        if (!self.ready || !moves.is_empty()) && !self.step(update) {
             self.note("Homebrew couldn't read all of its lists again; trying the update anyway.");
         }
 
@@ -537,6 +644,8 @@ case "$1 $2" in
     "list --pinned") cat "$d/pinned" ;;
     "list --formula") { [ -e "$d/older" ] || grep -q '/kubedog$' "$d/list"; } && echo kubedog $(cat "$d/versions") ;;
     "upgrade pezzking/tap/kubedog") [ -e "$d/newest" ] || echo $(($(tail -n 1 "$d/versions") + 1)) >> "$d/versions" ;;
+    "info --json=v2") v=$(cat "$d/listed"); echo "{\"casks\":[{\"version\":\"$v\"}],\"formulae\":[{\"versions\":{\"stable\":\"$v\"}}]}" ;;
+    "update ") if [ -e "$d/slow" ]; then sleep 0.3; echo "update ended" >> "$d/log"; fi ;;
     "fetch "*) echo "$3" >> "$d/fetched"; if [ -e "$d/pin_late" ]; then cat "$d/pin_late" > "$d/pinned"; fi ;;
     "uninstall --force") rm -f "$d/older"; without "$4" ;;
     "uninstall "*)
@@ -565,6 +674,7 @@ esac
                 f.put(empty, &[]);
             }
             f.put("versions", &["1"]);
+            f.put("listed", &["9.9.9"]);
             f
         }
 
@@ -590,12 +700,32 @@ esac
         }
 
         fn press_in(&self, here: Option<&str>, line: &str, before: &[Move]) -> (End, Vec<String>) {
+            self.press_when(false, here, line, before)
+        }
+
+        fn press_when(&self, ready: bool, here: Option<&str>, line: &str, before: &[Move]) -> (End, Vec<String>) {
             self.put("log", &[]);
             let file = std::fs::File::create(self.0.join("said")).unwrap();
-            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here }.go(&brew_steps(line), before);
+            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here, ready }.go(&brew_steps(line), before);
             let log = self.lines("log");
             // Whatever happened: settings are never taken, and the old tap itself stays.
             assert!(!log.iter().any(|l| l.contains("zap") || l.contains("untap") || l.contains("runwayleft")), "{log:?}");
+            (end, log)
+        }
+
+        /// The background part, for 9.9.9: how it ended, and what Homebrew was asked. Never more than it may.
+        fn ahead(&self, line: &str) -> (Result<(), String>, Vec<String>) {
+            self.ahead_in(Some(PLACE).filter(|_| line == APP), line, &AtomicBool::new(false))
+        }
+
+        fn ahead_in(&self, here: Option<&str>, line: &str, stop: &AtomicBool) -> (Result<(), String>, Vec<String>) {
+            self.put("log", &[]);
+            let had = self.lines("list");
+            let file = std::fs::File::create(self.0.join("said")).unwrap();
+            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here, ready: false }.ahead(line, "9.9.9", stop);
+            let log = self.lines("log");
+            assert!(log.iter().all(|l| l == "update" || ["list ", "info ", "fetch "].iter().any(|a| l.starts_with(a))), "{log:?}");
+            assert_eq!(self.lines("list"), had);
             (end, log)
         }
 
@@ -786,6 +916,121 @@ esac
         // Somebody else's program is theirs to update.
         let f = Fake::new(&["eagletlabs/tap/kubedog-app", "shop/tap/kubedog"]);
         assert_eq!(f.press(APP, &[]).1, ["list --full-name", "update", "upgrade --cask eagletlabs/tap/kubedog-app"]);
+    }
+
+    #[test]
+    fn a_new_version_is_only_downloaded_before_the_click() {
+        // From the old tap, the app with the program: each from where it is now, and no new tap.
+        let f = Fake::new(&["pezzking/tap/kubedog-app", "pezzking/tap/kubedog"]);
+        let (end, log) = f.ahead(APP);
+        assert_eq!(end, Ok(()));
+        assert_eq!(log, [
+            "list --full-name",
+            "list --pinned",
+            "update",
+            "info --json=v2 --cask pezzking/tap/kubedog-app",
+            "fetch --cask pezzking/tap/kubedog-app",
+            "fetch --formula pezzking/tap/kubedog",
+        ]);
+        // The click then moves both, and reads the lists again for that.
+        let (end, log) = f.press_when(true, Some(PLACE), APP, &[]);
+        assert!(end.smooth() && log.contains(&"update".to_string()), "{log:?}");
+        assert_eq!(f.has(), ["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
+        // From the new tap, the click is the install and nothing before it.
+        let (end, log) = f.ahead(APP);
+        assert!(end.is_ok() && log.ends_with(&["fetch --cask eagletlabs/tap/kubedog-app".into(), "fetch --formula eagletlabs/tap/kubedog".into()]), "{log:?}");
+        let (end, log) = f.press_when(true, Some(PLACE), APP, &[]);
+        assert!(end.smooth());
+        assert_eq!(log, ["list --full-name", "list --pinned", "upgrade --cask eagletlabs/tap/kubedog-app", "upgrade eagletlabs/tap/kubedog"]);
+        // The program alone.
+        let f = Fake::new(&["eagletlabs/tap/kubedog"]);
+        let (end, log) = f.ahead(PROGRAM);
+        assert!(end.is_ok());
+        assert_eq!(log[2..], ["update", "info --json=v2 --formula eagletlabs/tap/kubedog", "fetch --formula eagletlabs/tap/kubedog"]);
+    }
+
+    #[test]
+    fn a_background_part_that_fails_says_why_and_the_click_still_works() {
+        let (app, fetch) = ("eagletlabs/tap/kubedog-app", "fetch --cask eagletlabs/tap/kubedog-app");
+        for (fail, why) in [("list --full-name", "couldn't say"), ("list --pinned", "couldn't say"), ("info --json=v2 --cask eagletlabs/tap/kubedog-app", "doesn't have 9.9.9 yet"), (fetch, "couldn't download")] {
+            let f = Fake::new(&[app]);
+            f.put("fail", &[fail]);
+            let (end, _) = f.ahead(APP);
+            assert!(end.clone().unwrap_err().contains(why), "{end:?}");
+            let (end, log) = f.press(APP, &[]);
+            assert!(end.smooth() && log.contains(&"update".to_string()), "{log:?}");
+        }
+        // What Homebrew said is kept.
+        let f = Fake::new(&[app]);
+        f.put("fail", &[fetch]);
+        let _ = f.ahead(APP);
+        assert!(f.lines("said").contains(&format!("no: {fetch}")));
+        // Lists that couldn't all be read, or the other one's download: no reason to give up.
+        let f = Fake::new(&[app, "eagletlabs/tap/kubedog"]);
+        f.put("fail", &["update", "fetch --formula eagletlabs/tap/kubedog"]);
+        assert_eq!(f.ahead(APP).0, Ok(()));
+        // On GitHub but not in the tap yet: no old version is downloaded for it.
+        f.put("listed", &["9.9.8"]);
+        let (end, log) = f.ahead(APP);
+        assert!(end.is_err() && !log.iter().any(|l| l.starts_with("fetch")), "{log:?}");
+    }
+
+    #[test]
+    fn what_a_click_cant_update_isnt_downloaded() {
+        let quiet = ["list --full-name", "list --pinned"];
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
+        f.put("pinned", &["kubedog-app"]);
+        let (end, log) = f.ahead(APP);
+        assert!(end.unwrap_err().contains("pinned") && log == quiet, "{log:?}");
+        f.put("pinned", &["kubedog"]);
+        let (end, log) = f.ahead(APP);
+        assert!(end.is_ok() && !log.iter().any(|l| l.contains("--formula")), "{log:?}");
+        // Another copy than the one Homebrew has, and somebody else's tap.
+        let (end, log) = f.ahead_in(Some("/home/dev/Tools/Kubedog.app"), APP, &AtomicBool::new(false));
+        assert!(end.unwrap_err().contains("runs from /home/dev/Tools/Kubedog.app") && log == quiet, "{log:?}");
+        let (end, log) = Fake::new(&["shop/tap/kubedog-app"]).ahead(APP);
+        assert!(end.is_err() && log == quiet, "{log:?}");
+    }
+
+    #[test]
+    fn a_click_waits_for_the_background_part() {
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app"]);
+        f.put("slow", &[]);
+        f.put("log", &[]);
+        let (one, stop, waited) = (Mutex::new(()), AtomicBool::new(false), AtomicBool::new(false));
+        let (brew, file) = (f.0.join("bin/brew"), std::fs::File::create(f.0.join("said")).unwrap());
+        std::thread::scope(|s| {
+            let back = s.spawn(|| {
+                let _one = turn(&one, &|| {});
+                Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false }.ahead(APP, "9.9.9", &stop)
+            });
+            while !f.lines("log").contains(&"update".to_string()) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            stop.store(true, Relaxed);
+            let _one = turn(&one, &|| waited.store(true, Relaxed));
+            assert!(Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false }.go(&brew_steps(APP), &[]).smooth());
+            assert_eq!(back.join().unwrap(), Err("It was stopped.".into()));
+        });
+        assert!(waited.load(Relaxed));
+        // The step that ran was left to end; nothing more came of it, and nothing ran beside it.
+        assert_eq!(f.lines("log"), ["list --full-name", "list --pinned", "update", "update ended", "list --full-name", "update", "update ended", "upgrade --cask eagletlabs/tap/kubedog-app"]);
+        // Stopped before it began: Homebrew isn't asked at all.
+        assert!(f.ahead_in(Some(PLACE), APP, &AtomicBool::new(true)).1.is_empty());
+    }
+
+    #[test]
+    fn a_restart_by_itself_only_when_nothing_failed() {
+        let why = |w| End { restart: true, stayed: vec![(Pack::Program, w)], ..End::default() };
+        assert!(End::sample("done").smooth() && End::sample("moved").smooth() && why(Why::Pinned).smooth() && why(Why::Newest).smooth());
+        for w in [Why::NoUpdate, Why::NoTap, Why::NotRemoved, Why::Stopped, Why::Elsewhere(PLACE.into(), None)] {
+            assert!(!why(w.clone()).smooth(), "{w:?}");
+        }
+        for s in ["failed", "kept", "gone", "behind", "stayed"] {
+            assert!(!End::sample(s).smooth(), "{s}");
+        }
+        // The app is there and the program is missing: no restart, which would forget what is missing.
+        assert!(!End { gone: End::sample("gone").gone, ..End::sample("done") }.smooth());
     }
 
     #[test]
