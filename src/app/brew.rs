@@ -795,6 +795,11 @@ esac
         assert_eq!((end.state(), end.restart, end.by_hand().as_str()), (BrewState::Failed, false, ""));
         assert!(!removes(&log), "{log:?}");
         has(&end, &format!("this Kubedog runs from a temporary place of macOS's, not from {place}, where Homebrew put it. Open that one and update there."));
+        has(&end, "Homebrew didn't update the Kubedog that runs now.");
+        // With nothing at Homebrew's place there is no other one to open.
+        std::fs::remove_dir_all(&place).unwrap();
+        let (end, _) = f.press_in(Some("/private/var/folders/x/AppTranslocation/1/d/Kubedog.app"), APP, &[]);
+        has(&end, &format!("it is no longer at {place}, where Homebrew put it."));
     }
 
     #[test]
