@@ -18,6 +18,8 @@ const GIVE_UP: u32 = 3;
 /// A file with this name next to the program (the Windows installer can put it there) makes Kubedog air-gapped.
 const MARK: &str = "airgapped";
 
+type Opening = Arc<Mutex<Option<Result<(), String>>>>;
+
 #[derive(Default)]
 pub(super) struct Update {
     /// The answer of the request that runs, when it's there.
@@ -50,7 +52,7 @@ pub(super) struct Update {
     /// The words that stand out in the top bar, and when they were first drawn.
     lit: Option<(String, f64)>,
     /// macOS opening the new Kubedog: how that ended, when it's there.
-    opening: Option<Arc<Mutex<Option<Result<(), String>>>>>,
+    opening: Option<Opening>,
     /// The top bar's note that Air-gapped, switched on by itself, pauses channels of the Ai Agent was clicked: put
     /// away until Air-gapped switches on by itself again (or Kubedog starts again, while it's still paused).
     paused_seen: bool,
