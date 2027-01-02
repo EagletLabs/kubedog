@@ -678,18 +678,24 @@ The short version is in the [README](../README.md). This is the whole list.
 - **A newer version is told, and installed only after a click** (Settings > About): at every start and every four hours Kubedog asks github.com which version is
   the newest; nothing about you or your clusters is sent. When yours is older, the top bar says so, and Settings > About
   gives the Homebrew line to run or opens the download page. Where Homebrew installed Kubedog, an **Update with
-  Homebrew** button does it for you after a click: Homebrew reads its lists, updates Kubedog and nothing else, what it
+  Homebrew** button does it for you after a click: Homebrew reads its lists and updates Kubedog, what it
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
   - **Restart to update:** where Homebrew installed Kubedog (on a Mac or on Linux, from `eagletlabs/tap` or
     `pezzking/tap`), it gets a newer version ready in the background: `brew update`, which updates Homebrew itself and
     the lists of all its taps as it always does, and `brew fetch`, which downloads Kubedog. No Kubedog is installed,
-    removed or moved to another tap by that. The top bar then shows **Restart to update** with the version, in a bright
-    color that pulses for ten seconds and then stays still. One click installs it and starts Kubedog again when that
-    went well; when it didn't, Kubedog stays open and says so, and Settings > About has the line for a terminal. This
-    happens once per version, not at every start. When the download can't be had, the top bar says that the version is
-    available, Settings > About says what went wrong, and **Update with Homebrew** there does it all. Switching the look
+    removed or moved to another tap by that. Where a tap moved or renamed another package you have, `brew update` may
+    also finish that move, as it does whenever you run it; Kubedog tells it to clean up no package with it, and
+    Settings > About shows what Homebrew did or warned about until you put it away. The top bar then shows **Restart to update**
+    with the version, in a bright color with a border that pulses for ten seconds and then stays still. One click
+    installs it, closes Kubedog and opens the new one; macOS may ask once whether to open an app that moved to the new
+    tap. Kubedog does that by itself only when nothing failed and a newer version is really in place; else it stays
+    open and says so, and Settings > About says what to do. What was downloaded isn't downloaded again at the next
+    start. When it can't be had, the top bar says that the version is available, Settings > About says what went wrong, and
+    **Update with Homebrew** there does it all; by itself Kubedog tries again after a day, or at the next look when
+    the tap doesn't have the version yet. Where you chose it so (it's pinned, or this is another copy than Homebrew's),
+    nothing is downloaded, and the top bar names the version without a bright color. Switching the look
     for new versions off, or Air-gapped on, stops this too. A skipped version isn't downloaded.
   - **From the old tap to the new one:** the same button moves what Homebrew installed from `pezzking/tap` (the app
     `kubedog-app`, the program `kubedog`, or both) to `eagletlabs/tap`, and says so. Homebrew is asked what comes from

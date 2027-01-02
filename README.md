@@ -120,7 +120,7 @@ Search the [Superpowers catalog](https://kubedog.eaglet.nl/superpowers/) to find
 
 For an offline installation, bring the matching package, `SHA256SUMS` and any required command-line tools into the network. The Mac disk image includes Apple’s notarization ticket. The Windows installer bundles its tools.
 
-By default, Kubedog checks GitHub for a new version at startup and every four hours. When Homebrew installed Kubedog, it also updates itself and its lists and downloads the new version in the background. Installing it takes your click on **Restart to update**. With automatic checks enabled, the star button also uses the GitHub CLI, if installed, to check once per session whether your account has starred Kubedog. Only clicking the button can add a star.
+By default, Kubedog checks GitHub for a new version at startup and every four hours. When Homebrew installed Kubedog, it also updates itself and its lists (which may finish the move of other packages that a tap moved) and downloads the new version in the background. Installing it takes your click on **Restart to update**. With automatic checks enabled, the star button also uses the GitHub CLI, if installed, to check once per session whether your account has starred Kubedog. Only clicking the button can add a star.
 
 Enable **Settings → About → Air-gapped** to disable automatic GitHub update and star checks, and the download in the background. About still shows project links and bundled logos. Links open in your browser only when clicked. To start offline from the first launch, set `KUBEDOG_AIRGAPPED=1` or select **Air-gapped** in the Windows installer (`/AIRGAPPED`, optionally with `/S` for silent installation).
 

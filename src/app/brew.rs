@@ -102,6 +102,8 @@ pub(super) enum Why {
     NotRemoved,
     /// Another one failed before it.
     Stopped,
+    /// Homebrew didn't say what is pinned.
+    NoPins,
 }
 
 impl Why {
@@ -116,6 +118,7 @@ impl Why {
             Why::NoTap => format!("the new tap, {NEW}, or its download couldn't be had. The next update tries the move again"),
             Why::NotRemoved => "Homebrew couldn't remove the old one".into(),
             Why::Stopped => "the move stopped before it. The next update tries again".into(),
+            Why::NoPins => "Homebrew didn't say whether it is pinned".into(),
         }
     }
 }
@@ -129,8 +132,12 @@ pub(super) struct End {
     pub gone: Vec<Move>,
     moved: Vec<Pack>,
     stayed: Vec<(Pack, Why)>,
-    /// The program beside the app couldn't be updated: the line that does it.
+    /// The one beside the Kubedog that runs wasn't updated where it is.
+    left: Option<(Pack, Why)>,
+    /// The line that does it, when it isn't pinned.
     behind: String,
+    /// Homebrew says it went well, but this version is at its place, which is no newer one (empty: not known).
+    still: Option<String>,
     /// The new tap was added in this run, and whether Homebrew was told to trust Kubedog in it.
     tap: Option<bool>,
     /// What to run by hand when this Kubedog wasn't updated, if a line helps.
@@ -152,24 +159,42 @@ impl End {
 
     /// Nothing is left to say but that it's done.
     pub fn well(&self) -> bool {
-        self.restart && self.gone.is_empty() && self.stayed.is_empty() && self.behind.is_empty()
+        self.smooth() && self.stayed.is_empty() && self.left.is_none()
     }
 
     /// Kubedog can start again by itself: nothing failed. What stayed did so by a rule (pinned, or a program that is at
     /// the newest version), and there is nothing to do about it.
     pub fn smooth(&self) -> bool {
-        self.restart && self.gone.is_empty() && self.behind.is_empty() && self.stayed.iter().all(|s| matches!(s.1, Why::Pinned | Why::Newest))
+        self.restart && self.gone.is_empty() && self.still.is_none() && self.stayed.iter().chain(&self.left).all(|s| matches!(s.1, Why::Pinned | Why::Newest))
+    }
+
+    /// Homebrew's word isn't enough to restart: `there` is the version at its place now, `mine` the one that runs.
+    /// `newest`: only the move was asked for, which brings the same version.
+    pub fn seen(mut self, there: Option<&str>, mine: &str, newest: bool) -> End {
+        use super::update::newer;
+        if !self.restart || there.is_some_and(|t| newer(t, mine) || newest && t == mine) {
+            return self;
+        }
+        if there.is_some() {
+            self.restart = false;
+            // Its record has the newest version already, so an upgrade would do nothing again.
+            self.line = if self.moved.is_empty() { self.line.replacen("brew upgrade", "brew reinstall", 1) } else { String::new() };
+        }
+        self.still = Some(there.unwrap_or_default().into());
+        self
     }
 
     /// What the person reads, above the buttons.
     pub fn words(&self) -> String {
         let state = self.state();
-        if state == BrewState::Failed && self.moved.is_empty() && self.stayed.is_empty() {
+        if state == BrewState::Failed && self.moved.is_empty() && self.stayed.is_empty() && self.still.is_none() {
             return "Homebrew didn't finish; nothing was changed by Kubedog. What it said is below. You can try again, or run the line in a terminal:".into();
         }
         let mut say: Vec<String> = vec![match state {
             BrewState::Gone => format!("Missing now: {}. Homebrew removed the old one, but couldn't install the new one from {NEW}.", names(&self.gone.iter().map(|m| m.pack).collect::<Vec<_>>())),
+            BrewState::Done if self.still.is_some() => "Homebrew is done, but Kubedog couldn't see which version is there now.".into(),
             BrewState::Done => "Homebrew is done.".into(),
+            _ if self.still.is_some() => format!("Homebrew ended well, but the Kubedog it has in place is {}, which isn't newer than this one.", self.still.as_deref().unwrap_or_default()),
             // A new version can be there after an update that failed.
             _ if self.stayed.iter().any(|s| s.1 == Why::NoUpdate) => "Homebrew's update didn't end well.".into(),
             _ => "Homebrew didn't update the Kubedog that runs now.".into(),
@@ -181,8 +206,8 @@ impl End {
         for (pack, why) in &self.stayed {
             say.push(format!("Still from {OLD}: {}, because {}.", pack.words(), why.words()));
         }
-        if !self.behind.is_empty() {
-            say.push(format!("Not updated: {}, because Homebrew's update of it didn't end well.", Pack::Program.words()));
+        if let Some((pack, why)) = &self.left {
+            say.push(format!("Not updated: {}, because {}.", pack.words(), why.words()));
         }
         // Only where nothing else tells that the new tap is there.
         if self.moved.is_empty() && self.gone.is_empty() {
@@ -200,7 +225,7 @@ impl End {
         match state {
             BrewState::Gone => say.push("Before you close or restart Kubedog, try again, or run this in a terminal:".into()),
             BrewState::Failed => say.push(format!("What Homebrew said is below. You can try again{}", if self.line.is_empty() { "." } else { ", or run the line in a terminal:" })),
-            _ if !self.behind.is_empty() => say.push(format!("What Homebrew said is below. To update {} too, run this in a terminal:", Pack::Program.words())),
+            _ if !self.behind.is_empty() => say.push(format!("What Homebrew said is below. To update {} too, run this in a terminal:", self.left.as_ref().map_or("it", |l| l.0.words()))),
             _ => {}
         }
         say.join(" ")
@@ -224,7 +249,7 @@ impl End {
             "stayed" => End { restart: true, stayed: vec![(Pack::App, Why::NoTap)], tap: Some(true), ..End::default() },
             "half" => End { restart: true, moved: vec![Pack::App], stayed: vec![(Pack::Program, Why::Pinned)], tap: Some(true), ..End::default() },
             "kept" => End { stayed: vec![(Pack::App, Why::NotRemoved)], tap: Some(true), line, ..End::default() },
-            "behind" => End { restart: true, behind: "brew upgrade eagletlabs/tap/kubedog".into(), ..End::default() },
+            "behind" => End { restart: true, left: Some((Pack::Program, Why::NoUpdate)), behind: "brew upgrade eagletlabs/tap/kubedog".into(), ..End::default() },
             "gone" => End { gone: vec![app()], tap: Some(true), ..End::default() },
             _ => End { line, ..End::default() },
         }
@@ -353,6 +378,21 @@ pub(super) fn app_place(brew: &Path) -> PathBuf {
         versions.flatten().find_map(|v| std::fs::read_link(v.path().join("Kubedog.app")).ok()).filter(|p| p.is_absolute())
     };
     link().unwrap_or_else(|| PLACE.into())
+}
+
+/// The version of the app at `place`, by its own record: Homebrew's can name a newer one than is there.
+pub(super) fn app_version(place: &Path) -> Option<String> {
+    let info = std::fs::read_to_string(place.join("Contents/Info.plist")).ok()?;
+    let rest = info.split_once("<key>CFBundleShortVersionString</key>")?.1.split_once("<string>")?.1;
+    Some(rest.split_once("</string>")?.0.trim().to_string())
+}
+
+/// The version of a program in Homebrew's folders, which are named after it ("0.30.0", or "0.30.0_1").
+pub(super) fn program_version(program: &Path) -> Option<String> {
+    let real = program.canonicalize().ok()?;
+    let keg = real.parent()?.parent()?;
+    let name = keg.file_name()?.to_str()?;
+    (keg.parent()?.file_name()? == "kubedog").then(|| name.split('_').next().unwrap_or(name).to_string())
 }
 
 /// Whether the app comes from the old tap, by Homebrew's own record of it. Only that file is read.
@@ -631,11 +671,20 @@ impl Run<'_> {
         }
 
         // The program beside the app, in the same press; a pinned one stays as it is.
-        if beside && pins.as_ref().is_some_and(|p| !Pack::Program.is_in(p)) {
+        if beside {
             let line = ["upgrade".to_string(), Pack::Program.from(NEW)];
-            if !self.step(&line) {
+            let why = match &pins {
+                Some(p) if Pack::Program.is_in(p) => Some(Why::Pinned),
+                Some(_) => (!self.step(&line)).then_some(Why::NoUpdate),
+                None => Some(Why::NoPins),
+            };
+            if why.as_ref().is_some_and(|w| *w != Why::Pinned) {
                 end.behind = format!("brew {}", line.join(" "));
             }
+            end.left = why.map(|w| (Pack::Program, w));
+        } else if pins.is_none() && has(&Pack::Program.from(OLD)) && runs == Pack::App {
+            end.left = Some((Pack::Program, Why::NoPins));
+            end.behind = format!("brew upgrade {}", Pack::Program.from(OLD));
         }
 
         // Homebrew builds the formula from its download, and looks only then whether Apple's tools for that are there
@@ -984,14 +1033,22 @@ esac
         assert_eq!((end.state(), end.restart, end.well()), (BrewState::Done, true, false));
         has(&end, "Not updated: the program kubedog, because Homebrew's update of it didn't end well.");
         assert_eq!(end.by_hand(), "brew upgrade eagletlabs/tap/kubedog");
-        // Pinned, or Homebrew can't say: it stays, and that is no failure.
+        // Pinned: it stays, and that is no failure. When Homebrew can't say, it isn't done.
         f.put("fail", &[]);
         f.put("pinned", &["kubedog"]);
         let (end, log) = f.press(APP, &[]);
-        assert!(end.well() && log.last().unwrap().starts_with("upgrade --cask"), "{log:?}");
+        assert!(end.smooth() && !end.well() && end.by_hand().is_empty() && log.last().unwrap().starts_with("upgrade --cask"), "{log:?}");
+        has(&end, "Not updated: the program kubedog, because it is pinned in Homebrew. The new");
         f.put("pinned", &[]);
         f.put("fail", &["list --pinned"]);
-        assert!(f.press(APP, &[]).1.last().unwrap().starts_with("upgrade --cask"));
+        for tap in [NEW, OLD] {
+            f.put("list", &["eagletlabs/tap/kubedog-app", &Pack::Program.from(tap)]);
+            let (end, log) = f.press(APP, &[]);
+            assert!(end.restart && !end.smooth() && log.last().unwrap().starts_with("upgrade --cask"), "{log:?}");
+            has(&end, "Not updated: the program kubedog, because Homebrew didn't say whether it is pinned.");
+            assert_eq!(end.by_hand(), format!("brew upgrade {tap}/kubedog"));
+        }
+        f.put("list", &["eagletlabs/tap/kubedog", "eagletlabs/tap/kubedog-app"]);
         // Without the app's own update, the program isn't touched either.
         f.put("fail", &["upgrade --cask eagletlabs/tap/kubedog-app"]);
         let (end, log) = f.press(APP, &[]);
@@ -1169,6 +1226,39 @@ esac
         }
         // The app is there and the program is missing: no restart, which would forget what is missing.
         assert!(!End { gone: End::sample("gone").gone, ..End::sample("done") }.smooth());
+    }
+
+    #[test]
+    fn a_restart_only_into_a_newer_version() {
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app"]);
+        let end = || f.press(APP, &[]).0;
+        assert!(end().seen(Some("0.9.0"), "0.8.0", false).well());
+        // Homebrew ends well and did nothing: the same one, or an older one, is there.
+        for there in ["0.8.0", "0.7.9", "?"] {
+            let e = end().seen(Some(there), "0.8.0", false);
+            assert!(!e.restart && !e.smooth() && e.state() == BrewState::Failed);
+            has(&e, &format!("the Kubedog it has in place is {there}, which isn't newer"));
+            assert_eq!(e.by_hand(), "brew reinstall --cask eagletlabs/tap/kubedog-app");
+        }
+        // Not known: nothing by itself, but the button is there.
+        let e = end().seen(None, "0.8.0", false);
+        assert!(e.restart && !e.smooth() && !e.well() && e.state() == BrewState::Done);
+        // The move alone brings the same version, never an older one.
+        assert!(end().seen(Some("0.8.0"), "0.8.0", true).smooth() && !end().seen(Some("0.7.9"), "0.8.0", true).smooth());
+        // What failed stays as it was said.
+        assert_eq!(End::sample("failed").seen(Some("0.8.0"), "0.8.0", false), End::sample("failed"));
+        // Where the version is read.
+        let app = f.0.join("Kubedog.app");
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        assert_eq!(app_version(&app), None);
+        std::fs::write(app.join("Contents/Info.plist"), "<dict>\n<key>CFBundleName</key><string>Kubedog</string>\n<key>CFBundleShortVersionString</key>\n  <string>0.30.0</string>\n<key>CFBundleVersion</key><string>1</string></dict>").unwrap();
+        assert_eq!(app_version(&app).as_deref(), Some("0.30.0"));
+        let keg = f.0.join("Cellar/kubedog/0.30.0_1/bin");
+        std::fs::create_dir_all(&keg).unwrap();
+        std::fs::write(keg.join("kubedog"), "").unwrap();
+        std::os::unix::fs::symlink(keg.join("kubedog"), f.0.join("bin/kubedog")).unwrap();
+        assert_eq!(program_version(&f.0.join("bin/kubedog")).as_deref(), Some("0.30.0"));
+        assert_eq!(program_version(&f.0.join("bin/brew")), None);
     }
 
     #[test]
