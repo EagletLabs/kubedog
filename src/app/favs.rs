@@ -54,15 +54,31 @@ impl KubedogApp {
         self.save();
     }
 
-    /// Puts one favorite where another stands. Those this cluster doesn't show keep their place between them.
+    /// Puts one favorite where another stands. Only those shown change places, among the places they hold; those this
+    /// cluster doesn't show stay exactly where they are.
     fn move_fav(&mut self, key: &str, to: &str) {
-        let at = |k: &str| self.favorites().iter().position(|f| f.0 == k);
+        let places: Vec<usize> = self.favorites().iter().enumerate().filter(|(_, f)| self.fav_view(&f.0).is_some()).map(|(i, _)| i).collect();
+        let mut shown: Vec<(String, String)> = places.iter().map(|&i| self.favorites()[i].clone()).collect();
+        let at = |k: &str| shown.iter().position(|f| f.0 == k);
         let (Some(from), Some(to)) = (at(key), at(to)) else { return };
         if from != to {
+            let x = shown.remove(from);
+            shown.insert(to, x);
             let l = self.favorites_mut();
-            let x = l.remove(from);
-            l.insert(to, x);
+            for (i, f) in places.into_iter().zip(shown) {
+                l[i] = f;
+            }
         }
+    }
+
+    /// A drag of a favorite is over, `was` being the order when it began. Cancelled: that order comes back.
+    /// True when the order is now another one, so it has to be saved.
+    fn end_drag(&mut self, was: Vec<(String, String)>, cancelled: bool) -> bool {
+        // Only if these are still the same favorites: another choice of clusters has its own.
+        if cancelled && was.len() == self.favorites().len() && was.iter().all(|f| self.favorites().contains(f)) {
+            *self.favorites_mut() = was.clone();
+        }
+        self.favorites() != was.as_slice()
     }
 
     /// Opens a page the way its own place in the sidebar does.
@@ -88,7 +104,7 @@ impl KubedogApp {
         }
     }
 
-    /// The Favorites part of the sidebar: the starred pages. New ones go last; drag one to move it.
+    /// The Favorites part of the sidebar: the starred pages. New ones go last; drag one to move it, Escape puts it back.
     pub(super) fn sidebar_favs(&mut self, ui: &mut Ui) {
         let l: Vec<(String, String, View)> = self.favorites().iter().filter_map(|(k, n)| Some((k.clone(), n.clone(), self.fav_view(k)?))).collect();
         if l.is_empty() || !self.group_header(ui, "Favorites", "★") {
@@ -96,17 +112,30 @@ impl KubedogApp {
         }
         let mut rows: Vec<(String, egui::Rect)> = vec![];
         let (mut held, mut dropped) = (None, false);
+        // The order when the drag began.
+        let before = egui::Id::new("fav_drag_before");
+        // A drag that stops without the button being let go was given up (Escape). Something may have used up the key
+        // before the sidebar is drawn, so the button is what's asked.
+        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape) || !i.pointer.any_released());
         for (key, label, v) in l {
             let on = self.view == v && self.selected.is_none() && (!matches!(v, View::Custom(_)) || self.custom_sel.is_none());
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(25.5)), Sense::hover());
             // Named after the page, so it stays the same row while it moves.
             let resp = ui.interact(rect, ui.id().with(("fav", &key)), Sense::click_and_drag());
             let (go, star) = nav_row(ui, rect, &resp, on, &label, None, Some(true));
+            if resp.drag_started() {
+                let was = self.favorites().to_vec();
+                ui.data_mut(|d| d.insert_temp(before, was));
+            }
             if resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                held = resp.interact_pointer_pos().map(|p| (key.clone(), p.y));
             }
             dropped |= resp.drag_stopped();
+            // Also where it is let go: the last movement can come in the same frame. Not for a click that only slipped
+            // off the row, which egui already calls a drag.
+            if (resp.dragged() || resp.drag_stopped() && !cancelled) && ui.input(|i| i.pointer.is_decidedly_dragging()) {
+                held = resp.interact_pointer_pos().map(|p| (key.clone(), p.y));
+            }
             rows.push((key.clone(), rect));
             if star {
                 self.toggle_fav(&key, &label);
@@ -120,7 +149,11 @@ impl KubedogApp {
             }
         }
         if dropped {
-            self.save();
+            if let Some(was) = ui.data_mut(|d| d.remove_temp::<Vec<(String, String)>>(before)) {
+                if self.end_drag(was, cancelled) {
+                    self.save();
+                }
+            }
         }
         ui.add_space(14.0);
     }
@@ -175,7 +208,221 @@ mod tests {
         frame(&mut a, vec![egui::Event::PointerMoved(to)]);
         frame(&mut a, vec![egui::Event::PointerMoved(to)]);
         frame(&mut a, vec![button(to, false)]);
-        assert_eq!(names(&a), [&was[3], &was[0], &was[1], &was[2]].map(|s| s.clone()));
+        // The one not shown stays second.
+        assert_eq!(names(&a), [&was[3], &was[1], &was[0], &was[2]].map(|s| s.clone()));
+    }
+
+    /// A sidebar of its own to drag in: pages by name, one of them not shown where "-" stands before it.
+    struct Bar {
+        ctx: egui::Context,
+        a: KubedogApp,
+        top: f32,
+        /// Escape is taken away before the sidebar is drawn, as a find bar would.
+        used_up: bool,
+    }
+
+    impl Bar {
+        fn new(pages: &[&str]) -> Bar {
+            let ctx = egui::Context::default();
+            let mut a = KubedogApp::new(ctx.clone(), Some("none".into()));
+            *a.favorites_mut() = pages.iter().map(|k| (k.replace('-', "crd:"), k.to_string())).collect();
+            for (k, n) in a.favorites() {
+                assert_eq!(a.fav_view(k).is_none(), n.starts_with('-'), "{k}");
+            }
+            let mut b = Bar { ctx, a, top: 0.0, used_up: false };
+            b.frame(vec![]);
+            b.frame(vec![]);
+            b
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 600.0))), events, ..Default::default() };
+            let mut out = self.ctx.clone().run_ui(input, |ui| {
+                self.top = ui.cursor().top();
+                if self.used_up {
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                }
+                self.a.sidebar_favs(ui);
+            });
+            out.textures_delta.clear();
+        }
+        fn order(&self) -> String {
+            self.a.favorites().iter().map(|f| f.1.clone()).collect::<Vec<_>>().join(" ")
+        }
+        /// The middle of the n-th shown row.
+        fn row(&self, n: usize) -> egui::Pos2 {
+            let s = self.ctx.global_style().spacing.item_spacing.y;
+            egui::pos2(60.0, self.top + u(26.0) + s + n as f32 * (u(25.5) + s) + u(25.5) / 2.0)
+        }
+        fn star(&self, n: usize) -> egui::Pos2 {
+            egui::pos2(220.0 - u(13.0), self.row(n).y)
+        }
+        fn to(&mut self, p: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(p)]);
+        }
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        fn drag(&mut self, from: egui::Pos2, way: &[egui::Pos2]) {
+            self.to(from);
+            self.button(from, true);
+            for p in way {
+                self.to(*p);
+                self.to(*p);
+            }
+            self.button(way.last().copied().unwrap_or(from), false);
+            self.frame(vec![]);
+        }
+    }
+
+    #[test]
+    fn a_favorite_can_be_dragged_both_ways_and_past_the_ends() {
+        let pages = ["Pods", "Helm", "ClusterOverview", "ServiceMap"];
+        for (from, to, want) in [
+            (0, 1, "Helm Pods ClusterOverview ServiceMap"),
+            (0, 3, "Helm ClusterOverview ServiceMap Pods"),
+            (3, 1, "Pods ServiceMap Helm ClusterOverview"),
+            (2, 0, "ClusterOverview Pods Helm ServiceMap"),
+        ] {
+            let mut b = Bar::new(&pages);
+            b.drag(b.row(from), &[b.row(to)]);
+            assert_eq!(b.order(), want, "{from} to {to}");
+        }
+        // Above the heading, below the last row, and beside the sidebar: first, last, and by height alone.
+        let mut b = Bar::new(&pages);
+        b.drag(b.row(2), &[egui::pos2(60.0, -40.0)]);
+        assert_eq!(b.order(), "ClusterOverview Pods Helm ServiceMap");
+        let mut b = Bar::new(&pages);
+        b.drag(b.row(1), &[egui::pos2(60.0, 590.0)]);
+        assert_eq!(b.order(), "Pods ClusterOverview ServiceMap Helm");
+        let mut b = Bar::new(&pages);
+        b.drag(b.row(0), &[egui::pos2(900.0, b.row(2).y)]);
+        assert_eq!(b.order(), "Helm ClusterOverview Pods ServiceMap");
+        // One alone stays.
+        let mut b = Bar::new(&["Pods"]);
+        b.drag(b.row(0), &[egui::pos2(60.0, 590.0), egui::pos2(60.0, 0.0)]);
+        assert_eq!(b.order(), "Pods");
+    }
+
+    #[test]
+    fn a_click_opens_and_a_drag_does_not() {
+        let pages = ["Pods", "Helm", "ClusterOverview"];
+        let mut b = Bar::new(&pages);
+        b.a.view = View::ServiceMap;
+        b.drag(b.row(1), &[]);
+        assert_eq!((b.a.view, b.order().as_str()), (View::Helm, "Pods Helm ClusterOverview"));
+        // A hand that shakes a little still clicks.
+        b.a.view = View::ServiceMap;
+        b.drag(b.row(1), &[b.row(1) + egui::vec2(2.0, 2.0)]);
+        assert_eq!((b.a.view, b.order().as_str()), (View::Helm, "Pods Helm ClusterOverview"));
+        // A drag opens nothing, also one that ends where it began.
+        b.a.view = View::ServiceMap;
+        b.drag(b.row(1), &[b.row(2)]);
+        assert_eq!((b.a.view, b.order().as_str()), (View::ServiceMap, "Pods ClusterOverview Helm"));
+        b.drag(b.row(2), &[b.row(0), b.row(2)]);
+        assert_eq!((b.a.view, b.order().as_str()), (View::ServiceMap, "Pods ClusterOverview Helm"));
+    }
+
+    #[test]
+    fn the_star_still_removes_and_a_drag_from_it_does_not() {
+        let mut b = Bar::new(&["Pods", "Helm", "ClusterOverview"]);
+        b.drag(b.star(0), &[b.star(2)]);
+        assert_eq!(b.order(), "Helm ClusterOverview Pods");
+        b.drag(b.star(1), &[]);
+        assert_eq!(b.order(), "Helm Pods");
+    }
+
+    #[test]
+    fn each_choice_of_clusters_has_its_own_order() {
+        let mut b = Bar::new(&["Pods", "Helm"]);
+        b.a.active = vec!["shop".into()];
+        b.a.select_layout();
+        b.a.active = vec!["shop".into(), "web".into()];
+        b.a.select_layout();
+        b.drag(b.row(1), &[b.row(0)]);
+        assert_eq!(b.order(), "Helm Pods");
+        b.a.active = vec!["shop".into()];
+        b.a.select_layout();
+        assert_eq!(b.order(), "Pods Helm");
+        // Kept and read back as it was left.
+        b.a.active = vec!["shop".into(), "web".into()];
+        b.a.select_layout();
+        b.a.prefs = prefs_from_json(&prefs_to_json(&b.a.prefs));
+        assert_eq!(b.order(), "Helm Pods");
+    }
+
+    /// The page that isn't shown stays where it is.
+    #[test]
+    fn a_favorite_not_shown_keeps_its_place() {
+        let pages = ["Pods", "-nothing.example.com", "Helm", "ClusterOverview"];
+        // Pods onto Helm.
+        let mut b = Bar::new(&pages);
+        b.drag(b.row(0), &[b.row(1)]);
+        assert_eq!(b.order(), "Helm -nothing.example.com Pods ClusterOverview");
+        // There and back in one drag: nothing changed.
+        let mut b = Bar::new(&pages);
+        b.drag(b.row(0), &[b.row(1), b.row(0)]);
+        assert_eq!(b.order(), "Pods -nothing.example.com Helm ClusterOverview");
+        // Helm onto Pods.
+        let mut b = Bar::new(&pages);
+        b.drag(b.row(1), &[b.row(0)]);
+        assert_eq!(b.order(), "Helm -nothing.example.com Pods ClusterOverview");
+    }
+
+    #[test]
+    fn a_shaky_click_at_a_row_s_edge_only_opens_the_page() {
+        let mut b = Bar::new(&["Pods", "Helm", "ClusterOverview"]);
+        b.a.view = View::ServiceMap;
+        let from = b.row(0) + egui::vec2(0.0, u(25.5) / 2.0 - 1.0);
+        b.drag(from, &[from + egui::vec2(0.0, 5.0)]);
+        assert_eq!((b.a.view, b.order().as_str()), (View::Resource(Kind::Pods), "Pods Helm ClusterOverview"));
+    }
+
+    #[test]
+    fn a_move_and_release_in_one_frame_counts() {
+        let mut b = Bar::new(&["Pods", "Helm", "ClusterOverview"]);
+        let (from, over, last) = (b.row(0), b.row(1), b.row(2));
+        b.to(from);
+        b.button(from, true);
+        b.to(over);
+        b.to(over);
+        let release = egui::Event::PointerButton { pos: last, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() };
+        b.frame(vec![egui::Event::PointerMoved(last), release]);
+        assert_eq!(b.order(), "Helm ClusterOverview Pods");
+    }
+
+    #[test]
+    fn escape_puts_the_order_back() {
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        // Also when something else has used up the key before the sidebar is drawn.
+        for used_up in [false, true] {
+            let mut b = Bar::new(&["Pods", "-nothing.example.com", "Helm", "ClusterOverview"]);
+            let (from, to) = (b.row(0), b.row(2));
+            b.to(from);
+            b.button(from, true);
+            b.to(to);
+            b.to(to);
+            assert_eq!(b.order(), "Helm -nothing.example.com ClusterOverview Pods");
+            b.used_up = used_up;
+            b.frame(vec![escape.clone()]);
+            b.used_up = false;
+            assert_eq!(b.order(), "Pods -nothing.example.com Helm ClusterOverview", "{used_up}");
+            // The button is still down: nothing moves any more, and letting go opens nothing.
+            b.a.view = View::ServiceMap;
+            b.to(b.row(1));
+            b.button(b.row(1), false);
+            assert_eq!((b.a.view, b.order().as_str()), (View::ServiceMap, "Pods -nothing.example.com Helm ClusterOverview"));
+        }
+    }
+
+    #[test]
+    fn only_another_order_has_to_be_saved() {
+        let mut b = Bar::new(&["Pods", "Helm"]);
+        let was = b.a.favorites().to_vec();
+        assert!(!b.a.end_drag(was.clone(), false));
+        b.a.move_fav("Helm", "Pods");
+        assert!(b.a.end_drag(was.clone(), false));
+        assert!(!b.a.end_drag(was, true));
+        assert_eq!(b.order(), "Pods Helm");
     }
 
     #[test]
