@@ -66,7 +66,7 @@ pub(super) enum BrewState {
 }
 
 /// What Homebrew is asked to do, one after the other: read its lists again (a version from today isn't in them
-/// yet), then update Kubedog and nothing else. Fixed words only; `line` is one of the two lines `how` gives.
+/// yet), then update Kubedog. Fixed words only; `line` is one of the two lines `how` gives.
 pub(super) fn brew_steps(line: &str) -> [Vec<String>; 2] {
     let upgrade: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
     [vec!["update".into()], upgrade]
@@ -217,11 +217,40 @@ pub(super) fn how(exe: &str, cask: bool) -> How {
 }
 
 /// The newer version Homebrew should get ready, and the line for this Kubedog: only where Homebrew installed it, where
-/// Kubedog may look for new versions, and for one that isn't skipped or ready already.
-fn ahead_wanted(p: &Prefs, airgapped: bool, how: How, mine: &str) -> Option<(&'static str, String)> {
+/// Kubedog may look for new versions, and for one that isn't skipped or ready already, or failed a short time ago.
+fn ahead_wanted(p: &Prefs, airgapped: bool, how: How, mine: &str, now: i64) -> Option<(&'static str, String)> {
     let How::Brew(line) = how else { return None };
     let v = &p.update_latest;
-    (p.update_check && !airgapped && newer(v, mine) && *v != p.update_skip && *v != p.update_ready).then(|| (line, v.clone()))
+    (p.update_check && !airgapped && newer(v, mine) && *v != p.update_skip && *v != p.update_ready && !ahead_waits(p, v, now)).then(|| (line, v.clone()))
+}
+
+/// Whether Homebrew couldn't get `v` ready within the last day (a clock that went back doesn't count).
+fn ahead_waits(p: &Prefs, v: &str, now: i64) -> bool {
+    p.update_failed == v && (0..DAY).contains(&(now - p.update_failed_at))
+}
+
+/// Once, when the background part has ended: notes how. Whether there was something to note.
+fn ahead_done(p: &mut Prefs, a: &mut brew::Ahead, now: i64) -> bool {
+    let Some(end) = a.ended().filter(|_| !a.taken) else { return false };
+    a.taken = true;
+    said_keep(p, &a.out);
+    match end {
+        Ok(()) => p.update_ready = a.version.clone(),
+        Err(brew::NotReady::Failed(_)) => (p.update_failed, p.update_failed_at) = (a.version.clone(), now),
+        // A tap gets a release soon after GitHub: the next look in four hours tries again, a start before that doesn't.
+        Err(brew::NotReady::Late(_)) => (p.update_failed, p.update_failed_at) = (a.version.clone(), now - DAY + OFTEN / 2),
+        // Nothing was tried, or not to its end.
+        Err(brew::NotReady::Choice(_) | brew::NotReady::Stopped) => {}
+    }
+    true
+}
+
+/// What `brew update` did or warned about beyond its lists stays until it's put away, also after a restart.
+fn said_keep(p: &mut Prefs, out: &Mutex<String>) {
+    let said = out.lock().map(|o| brew::update_said(&o)).unwrap_or_default();
+    if !said.is_empty() && !p.update_said.contains(&said) {
+        p.update_said = tail(&format!("{}\n{said}", p.update_said), 40);
+    }
 }
 
 /// Whether to find out if the app comes from the old tap: where nothing newer is known, which a move would come with.
@@ -303,7 +332,7 @@ fn bright(ui: &mut Ui, words: &str, pulse: Option<f32>) -> egui::Response {
 /// The end of what Homebrew wrote to its file, whatever is in it.
 fn log_end(log: &std::path::Path) -> String {
     let bytes = std::fs::read(log).unwrap_or_default();
-    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(20_000)..]).to_string()
+    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(100_000)..]).to_string()
 }
 
 /// How many channels of the Ai Agent Air-gapped pauses: those switched on whose kind isn't Slack, Mattermost or
@@ -583,7 +612,7 @@ impl KubedogApp {
             return;
         }
         let brews = matches!(self.how_here(), How::Brew(_)) && (state != BrewState::No || !self.airgapped());
-        let failed = self.update.ahead.as_ref().is_some_and(|a| a.version == v && matches!(a.ended(), Some(Err(_))));
+        let failed = self.update.ahead.as_ref().is_some_and(|a| a.version == v && matches!(a.ended(), Some(Err(brew::NotReady::Failed(_)))));
         let smooth = self.brew_ended().is_some_and(|e| e.smooth());
         let c = match there {
             Some(_) => corner(&v, brews, state, smooth, self.brew_ready(&v), failed),
@@ -676,14 +705,16 @@ impl KubedogApp {
 
     /// Every frame: remembers what Homebrew got ready, and ends a click on "Restart to update".
     fn brew_tick(&mut self) {
-        let got = self.update.ahead.as_ref().filter(|a| a.version != self.prefs.update_ready && a.ended() == Some(Ok(())));
-        if let Some(v) = got.map(|a| a.version.clone()) {
-            self.prefs.update_ready = v;
+        if self.update.ahead.as_mut().is_some_and(|a| ahead_done(&mut self.prefs, a, now())) {
             self.save();
         }
-        let Some(end) = self.update.brew.as_ref().filter(|b| b.auto).and_then(brew::Job::ended) else { return };
-        if let Some(b) = &mut self.update.brew {
-            b.auto = false;
+        let Some(b) = self.update.brew.as_mut().filter(|b| !b.taken) else { return };
+        let (Some(end), auto) = (b.ended(), b.auto) else { return };
+        b.taken = true;
+        said_keep(&mut self.prefs, &b.out);
+        self.save();
+        if !auto {
+            return;
         }
         if end.smooth() {
             self.restart();
@@ -694,14 +725,14 @@ impl KubedogApp {
 
     /// After an answer from GitHub: when it names a newer version, Homebrew gets it ready in the background. So at most
     /// once per look (at start and every four hours), and not again once it's there. What goes wrong is said in
-    /// Settings > About; the next look tries again.
+    /// Settings > About; the first look a day later tries again.
     fn brew_ahead(&mut self) {
         let busy = self.update.brew.is_some() || self.update.ahead.as_ref().is_some_and(|a| a.ended().is_none());
         if self.screenshot.is_some() || self.demo || busy {
             return;
         }
         let (gap, how) = (self.airgapped(), self.how_here());
-        let Some((line, version)) = ahead_wanted(&self.prefs, gap, how, env!("CARGO_PKG_VERSION")) else { return };
+        let Some((line, version)) = ahead_wanted(&self.prefs, gap, how, env!("CARGO_PKG_VERSION"), now()) else { return };
         let job = self.update.ahead.insert(brew::Ahead::new(version.clone()));
         let (out, end, stop, one, ctx) = (job.out.clone(), job.end.clone(), job.stop.clone(), self.update.one.clone(), self.egui_ctx.clone());
         std::thread::spawn(move || {
@@ -712,8 +743,8 @@ impl KubedogApp {
                     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                     brew::Run { brew: &program, file: &file, tick: &|| {}, here: app_bundle(&exe), ready: false, newest: false }.ahead(line, &version, &stop)
                 }
-                (None, _) => Err("Homebrew (brew) wasn't found on this computer.".into()),
-                _ => Err("A file for what Homebrew says couldn't be made.".into()),
+                (None, _) => Err(brew::NotReady::Failed("Homebrew (brew) wasn't found on this computer.".into())),
+                _ => Err(brew::NotReady::Failed("A file for what Homebrew says couldn't be made.".into())),
             };
             if let Ok(mut o) = out.lock() {
                 *o = log_end(&log);
@@ -838,11 +869,13 @@ impl KubedogApp {
                 let ready = self.brew_ready(v);
                 match self.update.ahead.as_ref().filter(|a| !ready && a.version == v).map(|a| a.ended()) {
                     Some(None) => settings::hint(ui, &format!("Homebrew is downloading {v} in the background. Nothing is installed before a click.")),
-                    Some(Some(Err(why))) => work::said(ui, &format!("{v} couldn't be downloaded beforehand. {why} What Homebrew said is below. The button tries it all again."), WARNING()),
+                    Some(Some(Err(brew::NotReady::Failed(why)))) => work::said(ui, &format!("{v} couldn't be downloaded beforehand. {why} What Homebrew said is below. The button tries it all again."), WARNING()),
+                    Some(Some(Err(why))) => settings::hint(ui, &format!("{v} wasn't downloaded beforehand. {}", why.words())),
                     _ if ready => settings::hint(ui, &format!("{v} is downloaded. The button installs it and then starts Kubedog again; shells open in Kubedog end.")),
+                    _ if ahead_waits(&self.prefs, v, now()) => settings::hint(ui, &format!("Homebrew couldn't get {v} ready at the last try. Kubedog tries that again within about a day; the button does it all now.")),
                     _ => {}
                 }
-                settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; nothing else is updated. What came from the old tap, pezzking/tap, moves to the new one, eagletlabs/tap, and Homebrew is told to trust Kubedog there. Kubedog keeps running meanwhile.");
+                settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; no other package is upgraded for it. When Homebrew reads its lists again it can also finish the move of other packages that a tap moved or renamed, as it does at any update. What came from the old tap, pezzking/tap, moves to the new one, eagletlabs/tap, and Homebrew is told to trust Kubedog there. Kubedog keeps running meanwhile.");
                 ui.add_space(4.0);
                 if button(ui, if ready { "Restart to update" } else { "Update with Homebrew" }, true, false) {
                     self.brew_start(line, ready);
@@ -885,7 +918,7 @@ impl KubedogApp {
         }
         let said = if self.screenshot.is_some() && state != BrewState::No { "brew update\nAlready up-to-date.\nbrew upgrade --cask kubedog-app\n==> Upgrading 1 outdated package".to_string() } else {
             // A download in the background is only worth its words when it failed.
-            let ahead = self.update.ahead.as_ref().filter(|a| matches!(a.ended(), Some(Err(_)))).map(|a| &a.out);
+            let ahead = self.update.ahead.as_ref().filter(|a| matches!(a.ended(), Some(Err(brew::NotReady::Failed(_))))).map(|a| &a.out);
             self.update.brew.as_ref().map(|b| &b.out).or(ahead).and_then(|o| o.lock().ok().map(|o| tail(&o, 8))).unwrap_or_default()
         };
         if !said.is_empty() {
@@ -966,7 +999,16 @@ impl KubedogApp {
                 self.update.said = None;
                 self.save();
             }
-            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information. When there is a newer one and Homebrew installed this Kubedog, Homebrew updates itself and its lists (brew update) and downloads that version (brew fetch) in the background; Kubedog is installed only after a click. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
+            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information. When there is a newer one and Homebrew installed this Kubedog, Homebrew updates itself and its lists (brew update) and downloads that version (brew fetch) in the background; Kubedog is installed only after a click. With its lists, Homebrew may also finish the move of other packages that a tap moved or renamed; what it says about that is shown here. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
+            if !self.prefs.update_said.is_empty() {
+                ui.add_space(8.0);
+                work::said(ui, "When Homebrew read its lists again, it also said this. It can be about other packages:", TEXT_DEFAULT());
+                ui.add(egui::Label::new(RichText::new(&self.prefs.update_said).monospace().size(z(11.5)).color(TEXT_MUTED())).wrap());
+                if button(ui, "Put away", false, false) {
+                    self.prefs.update_said.clear();
+                    self.save();
+                }
+            }
             ui.add_space(8.0);
             if self.update_there().is_none() && (self.move_there() && !gap || self.update.brew.is_some()) {
                 self.settings_move(ui, gap);
@@ -1165,12 +1207,12 @@ mod tests {
     fn when_homebrew_gets_a_version_ready() {
         let app = How::Brew("brew upgrade --cask kubedog-app");
         let p = Prefs { update_latest: "0.9.0".into(), ..Default::default() };
-        let asks = |p: &Prefs| ahead_wanted(p, false, app, "0.8.0").is_some();
-        assert_eq!(ahead_wanted(&p, false, app, "0.8.0"), Some(("brew upgrade --cask kubedog-app", "0.9.0".into())));
+        let asks = |p: &Prefs| ahead_wanted(p, false, app, "0.8.0", 0).is_some();
+        assert_eq!(ahead_wanted(&p, false, app, "0.8.0", 0), Some(("brew upgrade --cask kubedog-app", "0.9.0".into())));
         // Not an installation of Homebrew's; Air-gapped, however it came on; no newer version, or none known.
-        assert_eq!(ahead_wanted(&p, false, How::Page, "0.8.0"), None);
-        assert_eq!(ahead_wanted(&p, true, app, "0.8.0"), None);
-        assert_eq!(ahead_wanted(&p, false, app, "0.9.0"), None);
+        assert_eq!(ahead_wanted(&p, false, How::Page, "0.8.0", 0), None);
+        assert_eq!(ahead_wanted(&p, true, app, "0.8.0", 0), None);
+        assert_eq!(ahead_wanted(&p, false, app, "0.9.0", 0), None);
         assert!(!asks(&Prefs::default()));
         // The look is switched off, the version is skipped, or it's there already: not again at every start.
         assert!(!asks(&Prefs { update_check: false, ..p.clone() }));
@@ -1180,6 +1222,42 @@ mod tests {
         let next = Prefs { update_ready: "0.8.5".into(), ..p };
         assert!(asks(&next));
         assert_eq!(prefs_from_json(&prefs_to_json(&next)).update_ready, "0.8.5");
+    }
+
+    #[test]
+    fn how_the_background_part_ended_is_remembered() {
+        use brew::NotReady::*;
+        let (app, now) = (How::Brew("brew upgrade --cask kubedog-app"), 1_000_000);
+        let after = |end: Result<(), brew::NotReady>| {
+            let mut p = Prefs { update_latest: "0.9.0".into(), ..Default::default() };
+            let mut a = brew::Ahead::new("0.9.0".into());
+            assert!(!ahead_done(&mut p, &mut a, now));
+            *a.out.lock().unwrap() = "brew update\n==> tool has been moved to a/b.\nbrew fetch x".into();
+            *a.end.lock().unwrap() = Some(end);
+            assert!(ahead_done(&mut p, &mut a, now) && !ahead_done(&mut p, &mut a, now));
+            // Also after a restart.
+            prefs_from_json(&prefs_to_json(&p))
+        };
+        let asks = |p: &Prefs, at: i64| ahead_wanted(p, false, app, "0.8.0", at).is_some();
+        let p = after(Ok(()));
+        assert!(p.update_ready == "0.9.0" && !asks(&p, now + 9 * DAY));
+        // A failure waits a day, but not for the version after it, nor with a clock that went back.
+        let p = after(Err(Failed("x".into())));
+        assert!(p.update_ready.is_empty() && !asks(&p, now) && !asks(&p, now + DAY - 1) && asks(&p, now + DAY) && asks(&p, now - 1));
+        assert!(asks(&Prefs { update_latest: "0.9.1".into(), ..p }, now));
+        // Not in the tap yet: not at the next start, but at the next look.
+        let p = after(Err(Late("x".into())));
+        assert!(!asks(&p, now + 60) && asks(&p, now + OFTEN - 600));
+        // Nothing failed.
+        assert!(asks(&after(Err(Choice("x".into()))), now) && asks(&after(Err(Stopped)), now));
+        // What Homebrew said about others stays, once, until it's put away.
+        let mut p = after(Ok(()));
+        assert_eq!(p.update_said, "==> tool has been moved to a/b.");
+        said_keep(&mut p, &Mutex::new("brew update\n==> tool has been moved to a/b.".into()));
+        said_keep(&mut p, &Mutex::new("brew update\nAlready up-to-date.".into()));
+        assert_eq!(p.update_said, "==> tool has been moved to a/b.");
+        said_keep(&mut p, &Mutex::new("brew update\nWarning: y".into()));
+        assert_eq!(p.update_said, "==> tool has been moved to a/b.\nWarning: y");
     }
 
     #[test]

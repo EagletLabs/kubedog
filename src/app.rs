@@ -3344,6 +3344,11 @@ pub(crate) struct Prefs {
     update_skip: String,
     /// The version Homebrew downloaded before any click.
     update_ready: String,
+    /// The version Homebrew couldn't get ready, and when (clock time): not tried again for a day.
+    update_failed: String,
+    update_failed_at: i64,
+    /// What `brew update` did or warned about beyond its lists, until it is put away in Settings > About.
+    update_said: String,
     /// When GitHub was last asked by itself, answered or not (clock time).
     update_tried: i64,
     /// Tries in a row that got no answer.
@@ -3542,6 +3547,9 @@ impl Default for Prefs {
             update_notes: String::new(),
             update_skip: String::new(),
             update_ready: String::new(),
+            update_failed: String::new(),
+            update_failed_at: 0,
+            update_said: String::new(),
             update_tried: 0,
             update_fails: 0,
             github_prompt_hidden: false,
@@ -3640,6 +3648,9 @@ fn prefs_from_json(v: &Value) -> Prefs {
         update_notes: v["update_notes"].as_str().unwrap_or("").to_string(),
         update_skip: v["update_skip"].as_str().unwrap_or("").to_string(),
         update_ready: v["update_ready"].as_str().unwrap_or("").to_string(),
+        update_failed: v["update_failed"].as_str().unwrap_or("").to_string(),
+        update_failed_at: v["update_failed_at"].as_i64().unwrap_or(0),
+        update_said: v["update_said"].as_str().unwrap_or("").to_string(),
         update_tried: v["update_tried"].as_i64().unwrap_or(0),
         update_fails: v["update_fails"].as_u64().unwrap_or(0).min(1000) as u32,
         github_prompt_hidden: v["github_prompt_hidden"].as_bool().unwrap_or(false),
@@ -3812,6 +3823,9 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "update_notes": p.update_notes,
         "update_skip": p.update_skip,
         "update_ready": p.update_ready,
+        "update_failed": p.update_failed,
+        "update_failed_at": p.update_failed_at,
+        "update_said": p.update_said,
         "update_tried": p.update_tried,
         "update_fails": p.update_fails,
         "github_prompt_hidden": p.github_prompt_hidden,
