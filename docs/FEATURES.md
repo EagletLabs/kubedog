@@ -690,9 +690,10 @@ The short version is in the [README](../README.md). This is the whole list.
     tap itself. Without the new tap or its download nothing is removed, and Kubedog is updated from the old tap. If
     the new one can't be installed after the old one is removed (it's tried twice), Settings > About says what is
     missing, with the line to run in a terminal.
-  - **What doesn't move:** something pinned in Homebrew; an app that is no longer where Homebrew put it; and the program
-    when Homebrew can't first update it from the old tap, or has nothing newer for it, because only such an update shows
-    that Homebrew can install it on this computer. Settings > About names what stayed and why, and **Restart Kubedog**
+  - **What doesn't move:** something pinned in Homebrew; an app that is no longer where Homebrew put it, or that runs from
+    somewhere else (also macOS's temporary place for downloaded apps); and the program when its update from the old tap
+    first doesn't end well or brings no newer version, because only such an update shows that Homebrew can install it
+    on this computer. Settings > About names what stayed and why, and **Restart Kubedog**
     is there when the Kubedog that runs was replaced.
   - **What's new, before updating:** Settings > About shows the release notes of the newer version (headings, bullets
     and text; links aren't opened and pictures aren't loaded). They come in the same answer from GitHub, so nothing
