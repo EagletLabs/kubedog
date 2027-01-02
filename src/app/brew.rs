@@ -189,6 +189,9 @@ impl Run<'_> {
     pub fn go(&self, steps: &[Vec<String>; 2], before: Vec<Move>) -> (BrewState, Vec<Move>) {
         let [update, upgrade] = steps;
         let list = self.installed();
+        if list.is_none() {
+            self.note("Homebrew couldn't say what is installed from where; nothing moves to another tap.");
+        }
         let mut moves: Vec<Move> = before.into_iter().filter(|m| !list.as_ref().is_some_and(|l| m.pack.is_in(l))).collect();
         for pack in [Pack::App, Pack::Program] {
             if list.as_ref().is_some_and(|l| l.contains(&pack.from(OLD))) {
@@ -381,8 +384,8 @@ esac
         assert_eq!(log[1..4], ["update", "upgrade --cask kubedog-app", "tap eagletlabs/tap"]);
         assert!(!log.iter().any(|l| l.contains("install --cask")), "{log:?}");
         assert_eq!(f.has(), ["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
-        // All on the new tap, from somebody else's, or Homebrew can't say: nothing moves.
-        for list in [&["eagletlabs/tap/kubedog", "eagletlabs/tap/kubedog-app"][..], &["shop/tap/kubedog"], &["kubedog"]] {
+        // All on the new tap, from somebody else's, or not Homebrew's at all: nothing moves. Nor when it can't say.
+        for list in [&["eagletlabs/tap/kubedog", "eagletlabs/tap/kubedog-app"][..], &["shop/tap/kubedog"], &["kubedog"], &[]] {
             let f = Fake::new(list);
             let (state, _, log) = f.press(PROGRAM, vec![]);
             assert_eq!((state, &log[1..]), (BrewState::Done, &["update".to_string(), "upgrade kubedog".into()][..]));
@@ -391,6 +394,7 @@ esac
         f.put("fail", &["list --full-name", "update"]);
         let (state, _, log) = f.press(PROGRAM, vec![]);
         assert_eq!((state, log.len()), (BrewState::Done, 3));
+        assert!(f.lines("said")[0].contains("couldn't say"));
         f.put("fail", &["list --full-name", "upgrade kubedog"]);
         assert_eq!(f.press(PROGRAM, vec![]).0, BrewState::Failed);
     }
