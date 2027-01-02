@@ -662,7 +662,8 @@ The short version is in the [README](../README.md). This is the whole list.
   will happen. Settings > Clusters can have one, or all, start protected, and the lock protects one for the session:
   a protected cluster refuses changes until they're allowed with its lock. (Until 2026-11-29 every cluster started
   protected; a cluster that was set to start with changes allowed still does, and the others now do too.)
-- **Favorites:** a star on every page of the sidebar (shown under the mouse) puts it in Favorites at the top; starred
+- **Favorites:** a star on every page of the sidebar (shown under the mouse) puts it in Favorites at the top, and dragging
+  a favorite moves it (the order is kept; Escape during the drag puts it back); starred
   namespaces are first in the namespace menu and starred on the Namespaces page.
 - **A login that has ended is said, and OpenShift's can be renewed from Kubedog:** when a cluster answers that you
   aren't logged in any more, a card above the page says so, with a row per cluster. For a login made with `oc login`, a
