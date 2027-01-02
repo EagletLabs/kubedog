@@ -699,6 +699,10 @@ The short version is in the [README](../README.md). This is the whole list.
     tap itself. Without the new tap or its download nothing is removed, and Kubedog is updated from the old tap. If
     the new one can't be installed after the old one is removed (it's tried twice), Settings > About says what is
     missing, with the line to run in a terminal.
+  - **The newest version from the old tap** (Homebrew upgraded it by itself, say): without a newer version to install,
+    the top bar offers **Restart to move to the new tap**, and its tip says that it isn't a new version. Only for the
+    app: the program alone moves with its next version. **Don't remind me of the move** in Settings > About puts it
+    away for this version.
   - **The program with the app:** with both from the new tap, the button updates the program `kubedog` right after the
     app. A pinned one stays as it is; when its update fails, Settings > About says so, with the line for a terminal.
   - **What doesn't move:** something pinned in Homebrew; an app that is no longer where Homebrew put it, or that runs from

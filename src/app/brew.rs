@@ -311,6 +311,13 @@ pub(super) fn app_place(brew: &Path) -> PathBuf {
     link().unwrap_or_else(|| PLACE.into())
 }
 
+/// Whether the app comes from the old tap, by Homebrew's own record of it. Only that file is read.
+pub(super) fn from_old_tap(brew: &Path) -> bool {
+    let record = || std::fs::read(brew.parent()?.parent()?.join("Caskroom/kubedog-app/.metadata/INSTALL_RECEIPT.json")).ok();
+    let v: serde_json::Value = record().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default();
+    v["source"]["tap"] == OLD
+}
+
 fn same_place(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
@@ -323,6 +330,8 @@ pub(super) struct Run<'a> {
     pub here: Option<&'a str>,
     /// The version the click is for was downloaded before it, from lists that were read then.
     pub ready: bool,
+    /// There is no newer version: the click is for the move to the new tap alone.
+    pub newest: bool,
 }
 
 impl Run<'_> {
@@ -404,6 +413,13 @@ impl Run<'_> {
         let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
         let has = if pack == Pack::App { &v["casks"][0]["version"] } else { &v["formulae"][0]["versions"]["stable"] };
         has.as_str().is_some_and(|h| h == version || super::update::newer(h, version))
+    }
+
+    /// Whether a click would move the app, with Homebrew asked only what is there. The program alone isn't offered the
+    /// move: it moves with a newer version only.
+    pub fn can_move(&self) -> bool {
+        let (Some(list), Some(pins)) = (self.installed(), self.asked(&["list", "--pinned"])) else { return false };
+        list.contains(&Pack::App.from(OLD)) && !Pack::App.is_in(&pins) && self.elsewhere(Pack::App).is_none()
     }
 
     /// Before any click: Homebrew reads its lists and downloads `version`, each Kubedog from the tap it comes from now.
@@ -511,7 +527,13 @@ impl Run<'_> {
                 *name = full;
             }
         }
+        // The app's folder, where it isn't the usual one.
+        let folder = || app_place(self.brew).parent().filter(|f| *f != Path::new("/Applications")).and_then(|f| f.to_str()).map(String::from);
         end.line = format!("brew {}", upgrade.join(" "));
+        if self.newest {
+            let (new, install) = (Pack::App.from(NEW), Move { pack: Pack::App, folder: folder(), gone: false }.line());
+            end.line = format!("brew tap {NEW} && brew trust --cask {new} && brew fetch --cask {new} && brew uninstall --cask {} && {install}", Pack::App.from(OLD));
+        }
 
         let mut moves: Vec<Move> = before.iter().filter(|m| !list.as_ref().is_some_and(|l| m.pack.is_in(l))).cloned().collect();
         for pack in old {
@@ -525,8 +547,7 @@ impl Run<'_> {
                     end.stayed.push((pack, why));
                 }
                 None => {
-                    let folder = app_place(self.brew).parent().filter(|f| pack == Pack::App && *f != Path::new("/Applications")).and_then(|f| f.to_str()).map(String::from);
-                    moves.push(Move { pack, folder, gone: false });
+                    moves.push(Move { pack, folder: folder().filter(|_| pack == Pack::App), gone: false });
                 }
             }
         }
@@ -579,7 +600,7 @@ impl Run<'_> {
                     end.gone.push(m);
                     continue;
                 }
-                if m.pack == Pack::App && runs == Pack::App {
+                if m.pack == Pack::App && runs == Pack::App && !self.newest {
                     self.note("The new tap or its download couldn't be had; nothing was removed. Updating from the old tap.");
                     end.restart = self.step(&upgrade);
                 }
@@ -706,7 +727,7 @@ esac
         fn press_when(&self, ready: bool, here: Option<&str>, line: &str, before: &[Move]) -> (End, Vec<String>) {
             self.put("log", &[]);
             let file = std::fs::File::create(self.0.join("said")).unwrap();
-            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here, ready }.go(&brew_steps(line), before);
+            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here, ready, newest: false }.go(&brew_steps(line), before);
             let log = self.lines("log");
             // Whatever happened: settings are never taken, and the old tap itself stays.
             assert!(!log.iter().any(|l| l.contains("zap") || l.contains("untap") || l.contains("runwayleft")), "{log:?}");
@@ -722,7 +743,7 @@ esac
             self.put("log", &[]);
             let had = self.lines("list");
             let file = std::fs::File::create(self.0.join("said")).unwrap();
-            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here, ready: false }.ahead(line, "9.9.9", stop);
+            let end = Run { brew: &self.0.join("bin/brew"), file: &file, tick: &|| {}, here, ready: false, newest: false }.ahead(line, "9.9.9", stop);
             let log = self.lines("log");
             assert!(log.iter().all(|l| l == "update" || ["list ", "info ", "fetch "].iter().any(|a| l.starts_with(a))), "{log:?}");
             assert_eq!(self.lines("list"), had);
@@ -950,6 +971,44 @@ esac
     }
 
     #[test]
+    fn the_newest_version_from_the_old_tap_can_move_too() {
+        let f = Fake::new(&["pezzking/tap/kubedog-app", "pezzking/tap/kubedog"]);
+        let (brew, file) = (f.0.join("bin/brew"), std::fs::File::create(f.0.join("said")).unwrap());
+        let run = |here| Run { brew: &brew, file: &file, tick: &|| {}, here: Some(here), ready: false, newest: true };
+        // Homebrew's record first, which costs nothing; then Homebrew is asked, and only asked.
+        assert!(!from_old_tap(&brew));
+        let record = f.0.join("Caskroom/kubedog-app/.metadata");
+        std::fs::create_dir_all(&record).unwrap();
+        for (tap, old) in [("eagletlabs/tap", false), ("pezzking/tap", true)] {
+            std::fs::write(record.join("INSTALL_RECEIPT.json"), format!("{{\"source\": {{\"tap\": \"{tap}\"}}}}")).unwrap();
+            assert_eq!(from_old_tap(&brew), old);
+        }
+        f.put("log", &[]);
+        assert!(run(PLACE).can_move());
+        assert_eq!(f.lines("log"), ["list --full-name", "list --pinned"]);
+        // Not where the click would leave it: pinned, or another copy.
+        assert!(!run("/home/dev/Tools/Kubedog.app").can_move());
+        f.put("pinned", &["kubedog-app"]);
+        assert!(!run(PLACE).can_move());
+        f.put("pinned", &[]);
+        // Without the new tap nothing changes, nothing is updated instead, and the line for a terminal is the move.
+        f.put("newest", &[]);
+        f.put("fail", &["fetch --cask eagletlabs/tap/kubedog-app"]);
+        let steps = brew_steps(APP);
+        f.put("log", &[]);
+        let end = run(PLACE).go(&steps, &[]);
+        assert!(!end.restart && end.state() == BrewState::Failed && !f.lines("log").iter().any(|l| l.contains("upgrade --cask")));
+        assert_eq!(end.by_hand(), "brew tap eagletlabs/tap && brew trust --cask eagletlabs/tap/kubedog-app && brew fetch --cask eagletlabs/tap/kubedog-app && brew uninstall --cask pezzking/tap/kubedog-app && brew install --cask eagletlabs/tap/kubedog-app");
+        // With it the app moves and can restart. The program has nothing newer, so it stays.
+        f.put("fail", &[]);
+        let end = run(PLACE).go(&steps, &[]);
+        assert!(end.smooth());
+        assert_eq!(f.has(), ["pezzking/tap/kubedog", "eagletlabs/tap/kubedog-app"]);
+        // And then there is nothing left to offer.
+        assert!(!run(PLACE).can_move());
+    }
+
+    #[test]
     fn a_background_part_that_fails_says_why_and_the_click_still_works() {
         let (app, fetch) = ("eagletlabs/tap/kubedog-app", "fetch --cask eagletlabs/tap/kubedog-app");
         for (fail, why) in [("list --full-name", "couldn't say"), ("list --pinned", "couldn't say"), ("info --json=v2 --cask eagletlabs/tap/kubedog-app", "doesn't have 9.9.9 yet"), (fetch, "couldn't download")] {
@@ -1002,14 +1061,14 @@ esac
         std::thread::scope(|s| {
             let back = s.spawn(|| {
                 let _one = turn(&one, &|| {});
-                Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false }.ahead(APP, "9.9.9", &stop)
+                Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false, newest: false }.ahead(APP, "9.9.9", &stop)
             });
             while !f.lines("log").contains(&"update".to_string()) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             stop.store(true, Relaxed);
             let _one = turn(&one, &|| waited.store(true, Relaxed));
-            assert!(Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false }.go(&brew_steps(APP), &[]).smooth());
+            assert!(Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false, newest: false }.go(&brew_steps(APP), &[]).smooth());
             assert_eq!(back.join().unwrap(), Err("It was stopped.".into()));
         });
         assert!(waited.load(Relaxed));
