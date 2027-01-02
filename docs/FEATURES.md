@@ -686,8 +686,8 @@ The short version is in the [README](../README.md). This is the whole list.
     `pezzking/tap`), it gets a newer version ready in the background: `brew update`, which updates Homebrew itself and
     the lists of all its taps as it always does, and `brew fetch`, which downloads Kubedog. No Kubedog is installed,
     removed or moved to another tap by that. Where a tap moved or renamed another package you have, `brew update` may
-    also finish that move, as it does whenever you run it; Kubedog tells it to clean up no package with it, and
-    Settings > About shows what Homebrew did or warned about until you put it away. The top bar then shows **Restart to update**
+    also finish that move, and after a new macOS it may install `pkgconf` again, as it does whenever you run it. Kubedog
+    tells it to remove no old versions and no unused packages with that, and Settings > About shows what Homebrew did or warned about until you put it away. The top bar then shows **Restart to update**
     with the version, in a bright color with a border that pulses for ten seconds and then stays still. One click
     installs it, closes Kubedog and opens the new one; macOS may ask once whether to open an app that moved to the new
     tap. Kubedog does that by itself only when nothing failed and a newer version is really in place; else it stays

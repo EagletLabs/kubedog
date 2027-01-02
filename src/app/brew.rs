@@ -194,7 +194,7 @@ impl End {
             BrewState::Gone => format!("Missing now: {}. Homebrew removed the old one, but couldn't install the new one from {NEW}.", names(&self.gone.iter().map(|m| m.pack).collect::<Vec<_>>())),
             BrewState::Done if self.still.is_some() => "Homebrew is done, but Kubedog couldn't see which version is there now.".into(),
             BrewState::Done => "Homebrew is done.".into(),
-            _ if self.still.is_some() => format!("Homebrew ended well, but the Kubedog it has in place is {}, which isn't newer than this one.", self.still.as_deref().unwrap_or_default()),
+            _ if self.still.is_some() => format!("Homebrew ended well, but the Kubedog it has in place is {}, which isn't newer than this one. Its lists may not have the new version yet: then try again later.{}", self.still.as_deref().unwrap_or_default(), if self.line.is_empty() { "" } else { " If they do, the line installs it once more." }),
             // A new version can be there after an update that failed.
             _ if self.stayed.iter().any(|s| s.1 == Why::NoUpdate) => "Homebrew's update didn't end well.".into(),
             _ => "Homebrew didn't update the Kubedog that runs now.".into(),
@@ -315,9 +315,9 @@ impl NotReady {
 /// From a whole run of Homebrew: what its `brew update` did or warned about beyond reading the lists, such as the move
 /// of another package. Nothing when it was the usual.
 pub(super) fn update_said(log: &str) -> String {
-    const USUAL: [&str; 10] = [
+    const USUAL: [&str; 11] = [
         "==> Updating Homebrew", "==> Updated Homebrew from", "==> New Formulae", "==> New Casks", "==> Outdated Formulae", "==> Outdated Casks",
-        "Updated ", "Already up-to-date", "You have ", "No changes to formulae",
+        "Updated ", "Already up-to-date", "You have ", "No changes to formulae", "==> Homebrew is run entirely by",
     ];
     let mut keep = false;
     let ours = |l: &&str| l.starts_with("brew ") || l.starts_with("Homebrew couldn't ");
@@ -502,6 +502,7 @@ impl Run<'_> {
     fn lists(&self, pack: Pack, name: &str, version: &str) -> Option<bool> {
         let o = Self::ready(self.brew).args(["info", "--json=v2", pack.kind(), name]).output().ok()?;
         if !o.status.success() {
+            self.note(&format!("brew info {} {name}", pack.kind()));
             self.note(String::from_utf8_lossy(&o.stderr).trim());
         }
         let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();

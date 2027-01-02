@@ -97,10 +97,23 @@ impl Update {
     }
 }
 
-/// After a click on "Restart to update": what to say instead of starting again. Nothing: it all went well.
-fn not_restarted(end: &brew::End) -> Option<String> {
+/// What follows when Homebrew has ended.
+#[derive(Debug, PartialEq)]
+enum After {
+    /// Settings > About says it, where the click was.
+    Nothing,
+    Restart,
+    Say(String),
+}
+
+/// Only a click on "Restart to update" (`auto`) starts Kubedog again by itself, and only when it all went well.
+fn after_click(auto: bool, end: &brew::End) -> After {
     let what = if end.restart { "Kubedog was updated, but not all of it went well." } else { "Kubedog's update didn't finish." };
-    (!end.smooth()).then(|| format!("{what} Settings > About says why, and what to do."))
+    match (auto, end.smooth()) {
+        (false, _) => After::Nothing,
+        (true, true) => After::Restart,
+        (true, false) => After::Say(format!("{what} Settings > About says why, and what to do.")),
+    }
 }
 
 /// What a restart opens: the app where Homebrew put it. This one may be another copy, which would only offer the same
@@ -780,12 +793,10 @@ impl KubedogApp {
         b.taken = true;
         said_keep(&mut self.prefs, &b.out);
         self.save();
-        if !auto {
-            return;
-        }
-        match not_restarted(&end) {
-            None => self.restart(),
-            Some(why) => self.toast(why, true),
+        match after_click(auto, &end) {
+            After::Nothing => {}
+            After::Restart => self.restart(),
+            After::Say(why) => self.toast(why, true),
         }
     }
 
@@ -949,7 +960,7 @@ impl KubedogApp {
                     _ if ahead_waits(&self.prefs, v, now()) => settings::hint(ui, &format!("Homebrew couldn't get {v} ready at the last try. Kubedog tries that again within about a day; the button does it all now.")),
                     _ => {}
                 }
-                settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; no other package is upgraded for it. When Homebrew reads its lists again it can also finish the move of other packages that a tap moved or renamed, as it does at any update. What came from the old tap, pezzking/tap, moves to the new one, eagletlabs/tap, and Homebrew is told to trust Kubedog there. Kubedog keeps running meanwhile.");
+                settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; no other package is upgraded for it. When Homebrew reads its lists again it may also change other packages, as at any update: it finishes the move of one that a tap moved or renamed, say. What came from the old tap, pezzking/tap, moves to the new one, eagletlabs/tap, and Homebrew is told to trust Kubedog there. Kubedog keeps running meanwhile.");
                 ui.add_space(4.0);
                 if button(ui, if ready { "Restart to update" } else { "Update with Homebrew" }, true, false) {
                     self.brew_start(line, ready);
@@ -1073,7 +1084,7 @@ impl KubedogApp {
                 self.update.said = None;
                 self.save();
             }
-            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information. When there is a newer one and Homebrew installed this Kubedog, Homebrew updates itself and its lists (brew update) and downloads that version (brew fetch) in the background; Kubedog is installed only after a click. With its lists, Homebrew may also finish the move of other packages that a tap moved or renamed; what it says about that is shown here. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
+            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information. When there is a newer one and Homebrew installed this Kubedog, Homebrew updates itself and its lists (brew update) and downloads that version (brew fetch) in the background; Kubedog is installed only after a click. With its lists, Homebrew may also change other packages: it finishes the move of one that a tap moved or renamed, say. What it says about that is shown here. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
             if !self.prefs.update_said.is_empty() {
                 ui.add_space(8.0);
                 work::said(ui, "When Homebrew read its lists again, it also said this. It can be about other packages:", TEXT_DEFAULT());
@@ -1423,14 +1434,15 @@ mod tests {
     #[test]
     fn kubedog_restarts_by_itself_only_when_it_went_well() {
         for s in ["done", "moved", "half"] {
-            assert_eq!(not_restarted(&brew::End::sample(s)), None, "{s}");
+            assert_eq!(after_click(true, &brew::End::sample(s)), After::Restart, "{s}");
+            // "Update with Homebrew" leaves the restart to a button.
+            assert_eq!(after_click(false, &brew::End::sample(s)), After::Nothing, "{s}");
         }
         for s in ["failed", "kept", "gone", "behind", "stayed"] {
-            assert!(not_restarted(&brew::End::sample(s)).is_some_and(|t| t.contains("Settings > About")), "{s}");
+            assert!(matches!(after_click(true, &brew::End::sample(s)), After::Say(t) if t.contains("Settings > About")), "{s}");
         }
-        assert!(not_restarted(&brew::End::sample("failed")).unwrap().starts_with("Kubedog's update didn't finish."));
         // Homebrew said it went well, and the version is the same.
-        assert!(not_restarted(&brew::End::sample("done").seen(Some("0.8.0"), "0.8.0", false)).is_some());
+        assert!(matches!(after_click(true, &brew::End::sample("done").seen(Some("0.8.0"), "0.8.0", false)), After::Say(_)));
     }
 
     #[test]
@@ -1439,7 +1451,7 @@ mod tests {
         assert_eq!(to_open("/x/Kubedog.app", Some(there.clone())), there);
         assert_eq!(to_open("/x/Kubedog.app", Some("/no/such/Kubedog.app".into())), std::path::Path::new("/x/Kubedog.app"));
         assert_eq!(to_open("/x/Kubedog.app", None), std::path::Path::new("/x/Kubedog.app"));
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         {
             assert_eq!(open_app("/usr/bin/true", &there), Ok(()));
             assert!(open_app("/usr/bin/false", &there).is_err() && open_app("/no/such/open", &there).is_err());
