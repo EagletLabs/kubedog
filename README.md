@@ -28,7 +28,7 @@ brew install --cask eagletlabs/tap/kubedog-app
 
 If Homebrew requests trust, review the [cask](https://github.com/EagletLabs/homebrew-tap/blob/main/Casks/kubedog-app.rb) and run `brew trust --cask eagletlabs/tap/kubedog-app` before retrying.
 
-Already using `pezzking/tap`? Keep it. Both taps receive the same releases. Update with `brew upgrade --cask kubedog-app`. For an offline Mac, use the disk image.
+Already using `pezzking/tap`? Both taps receive the same releases. **Update with Homebrew** in Settings > About moves Kubedog to `eagletlabs/tap` by itself; `brew upgrade --cask kubedog-app` in a terminal keeps it where it is. For an offline Mac, use the disk image.
 
 <details>
 <summary>Run the standalone macOS binary from Terminal</summary>

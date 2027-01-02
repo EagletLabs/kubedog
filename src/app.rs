@@ -105,6 +105,7 @@ mod split;
 mod splitshell;
 mod backup;
 mod update;
+mod brew;
 mod github_star;
 mod relogin;
 mod side;

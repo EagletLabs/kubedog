@@ -674,7 +674,7 @@ The short version is in the [README](../README.md). This is the whole list.
   with the whole app in WSL, the card gives the line to run in the Linux instead. Other kinds of login only get the
   notice. The card can be put away with "Not now".
 - **Settings > About** shows the installed version, platform, tool locations and settings file. In both normal and air-gapped modes, open or copy links to the Kubedog website, source code, issue tracker, license, third-party credits and EagletLabs projects Fileflop and Transflop.
-- **Homebrew** installs from `eagletlabs/tap` and existing installations from `pezzking/tap` get the same updates. Kubedog checks releases by GitHub repository ID so a change of owner does not interrupt update notices.
+- **Homebrew** installs from `eagletlabs/tap` and existing installations from `pezzking/tap` get the same updates until they move to the new tap (below). Kubedog checks releases by GitHub repository ID so a change of owner does not interrupt update notices.
 - **A newer version is told, not installed** (Settings > About): at every start and every four hours Kubedog asks github.com which version is
   the newest; nothing about you or your clusters is sent. When yours is older, the top bar says so, and Settings > About
   gives the Homebrew line to run or opens the download page. Where Homebrew installed Kubedog, an **Update with
@@ -682,6 +682,18 @@ The short version is in the [README](../README.md). This is the whole list.
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
+  - **From the old tap to the new one:** the same button moves what Homebrew installed from `pezzking/tap` (the app
+    `kubedog-app`, the program `kubedog`, or both) to `eagletlabs/tap`, and says so. Homebrew is asked what comes from
+    where; what is on the new tap already is only updated. First the new tap is added, Kubedog in it is trusted (Homebrew
+    6 and later ask for that) and the new version is downloaded. Only then is the old one removed and the new one
+    installed right after it, one at a time, also when Kubedog is closed meanwhile. Settings stay, and so does the old
+    tap itself. Without the new tap or its download nothing is removed, and Kubedog is updated from the old tap. If
+    the new one can't be installed after the old one is removed (it's tried twice), Settings > About says what is
+    missing, with the line to run in a terminal.
+  - **What doesn't move:** something pinned in Homebrew; an app that is no longer where Homebrew put it; and the program
+    when Homebrew can't first update it from the old tap, or has nothing newer for it, because only such an update shows
+    that Homebrew can install it on this computer. Settings > About names what stayed and why, and **Restart Kubedog**
+    is there when the Kubedog that runs was replaced.
   - **What's new, before updating:** Settings > About shows the release notes of the newer version (headings, bullets
     and text; links aren't opened and pictures aren't loaded). They come in the same answer from GitHub, so nothing
     more is asked. **Versions in between** asks github.com once, on the click, for the notes of the versions between
