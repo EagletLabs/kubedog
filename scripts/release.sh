@@ -342,7 +342,7 @@ for p in "${PROGRAMS[@]}" "${HELPERS[@]}"; do
         # The public project name overlaps a private name. Mask only the approved
         # branding, keeping the rest of each string available to the scanner.
         strings -a "$p" | LC_ALL=C sed -E \
-            -e 's@EagletLabs/kubedog|ghcr.io/eagletlabs/kubedog-helper@_@g' \
+            -e 's@EagletLabs/kubedog|ghcr.io/eagletlabs/kubedog-helper|eagletlabs/tap@_@g' \
             -e 's@OpenShift by EagletLabs[.]|More from EagletLabs@_@g' \
             -e 's@https://((kubedog|fileflop|transflop)[.])?eaglet[.]nl/|kubedog[.]eaglet[.]nl|eaglet[.]nlhttps://eaglet[.]nl/@_@g' \
             | LC_ALL=C grep -i -F -f plans/never-publish.txt >/dev/null && stop "$p holds a name from plans/never-publish.txt"
