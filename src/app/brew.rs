@@ -1064,6 +1064,7 @@ esac
                 Run { brew: &brew, file: &file, tick: &|| {}, here: Some(PLACE), ready: false, newest: false }.ahead(APP, "9.9.9", &stop)
             });
             while !f.lines("log").contains(&"update".to_string()) {
+                assert!(!back.is_finished(), "it ended before its update");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             stop.store(true, Relaxed);
@@ -1354,7 +1355,7 @@ esac
         // What an earlier try left missing is still said.
         let missing = Move { pack: Pack::Program, folder: None, gone: true };
         f.put("list", &["eagletlabs/tap/kubedog-app"]);
-        let (end, _) = f.press(APP, &[missing.clone()]);
+        let (end, _) = f.press(APP, std::slice::from_ref(&missing));
         assert_eq!((end.state(), &end.gone), (BrewState::Gone, &vec![missing]));
         has(&end, "Before you close or restart Kubedog, try again");
     }
@@ -1397,5 +1398,75 @@ esac
         f.put("once", &["list --formula --versions kubedog"]);
         let (_, log) = f.press(PROGRAM, &[]);
         assert!(!removes(&log), "{log:?}");
+    }
+
+    #[test]
+    fn no_answer_after_the_update_isnt_a_new_version() {
+        let f = Fake::new(&["pezzking/tap/kubedog"]);
+        f.put("newest", &[]);
+        changed(&f, "\"list --formula\")", "\"list --formula\") ! grep -q ^upgrade \"$d/log\" || exit 1;");
+        let (end, log) = f.press(PROGRAM, &[]);
+        assert!(!removes(&log), "{log:?}");
+        assert_eq!(end.stayed, [(Pack::Program, Why::Newest)]);
+    }
+
+    #[test]
+    fn homebrew_gets_no_key_agent_before_the_click_and_reads_no_lists_again_at_it() {
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app"]);
+        changed(&f, "echo \"$*\" >> \"$d/log\"\n", "echo \"$*\" >> \"$d/log\"\necho \"$1 agent=${SSH_AUTH_SOCK:+there} lists=$HOMEBREW_NO_AUTO_UPDATE\" >> \"$d/env\"\n");
+        // Only says something where an agent runs.
+        assert!(f.ahead(APP).0.is_ok());
+        assert!(f.lines("env").iter().any(|l| l.starts_with("update agent= ")));
+        f.press_when(true, Some(PLACE), APP, &[]);
+        assert!(f.lines("env").last().unwrap().starts_with("upgrade ") && f.lines("env").last().unwrap().ends_with("lists=1"));
+    }
+
+    #[test]
+    fn what_the_background_part_downloads() {
+        // A later version in the lists than GitHub named is fine too.
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
+        f.put("listed", &["9.9.10"]);
+        assert!(f.ahead(APP).0.is_ok());
+        // The program runs: the app beside it, on the new tap, isn't updated by the click, so it isn't downloaded.
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
+        let place = f.0.join("Apps/Kubedog.app");
+        std::fs::create_dir_all(&place).unwrap();
+        f.record(&place.display().to_string());
+        let (end, log) = f.ahead(PROGRAM);
+        assert!(end.is_ok() && !log.iter().any(|l| l.starts_with("fetch --cask")), "{log:?}");
+    }
+
+    #[test]
+    fn a_background_part_told_to_stop_does_so_between_any_two_steps() {
+        for (at, last) in [("list --pinned", "list --pinned"), ("fetch --cask eagletlabs/tap/kubedog-app", "fetch --cask eagletlabs/tap/kubedog-app")] {
+            let f = Fake::new(&["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
+            changed(&f, "case \"$1 $2\" in\n", &format!("[ \"$*\" != '{at}' ] || sleep 0.3\ncase \"$1 $2\" in\n"));
+            f.put("log", &[]);
+            let (stop, over) = (AtomicBool::new(false), AtomicBool::new(false));
+            std::thread::scope(|s| {
+                s.spawn(|| while !over.load(Relaxed) {
+                    if std::fs::read_to_string(f.0.join("log")).unwrap_or_default().lines().any(|l| l == at) {
+                        return stop.store(true, Relaxed);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                });
+                let file = std::fs::File::create(f.0.join("said")).unwrap();
+                let _ = Run { brew: &f.0.join("bin/brew"), file: &file, tick: &|| {}, here: Some(PLACE), ready: false, newest: false }.ahead(APP, "9.9.9", &stop);
+                over.store(true, Relaxed);
+            });
+            assert_eq!(f.lines("log").last().unwrap(), last);
+        }
+    }
+
+    #[test]
+    fn the_line_for_the_move_keeps_the_apps_folder() {
+        let f = Fake::new(&["pezzking/tap/kubedog-app"]);
+        let place = f.0.join("My Apps/Kubedog.app");
+        std::fs::create_dir_all(&place).unwrap();
+        f.record(&place.display().to_string());
+        f.put("fail", &["fetch --cask eagletlabs/tap/kubedog-app"]);
+        let file = std::fs::File::create(f.0.join("said")).unwrap();
+        let end = Run { brew: &f.0.join("bin/brew"), file: &file, tick: &|| {}, here: place.to_str(), ready: false, newest: true }.go(&brew_steps(APP), &[]);
+        assert!(end.by_hand().ends_with(&format!(" --appdir='{}'", place.parent().unwrap().display())), "{}", end.by_hand());
     }
 }

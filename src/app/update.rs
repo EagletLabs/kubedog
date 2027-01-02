@@ -1192,6 +1192,7 @@ mod tests {
         // Ready: the words say what a click does.
         let c = corner("9.9.9", true, No, false, true, false);
         assert_eq!((c.words.as_str(), c.look, c.restarts), ("Restart to update · 9.9.9", Look::Bright, true));
+        assert!(c.tip.contains("shells open in Kubedog end") && move_corner(No, false).tip.contains("shells open in Kubedog end"));
         // It couldn't be had beforehand: still there, and the click leads to the button.
         let c = corner("9.9.9", true, No, false, false, true);
         assert_eq!((c.words.as_str(), c.look, c.restarts), ("9.9.9 is available", Look::Bright, false));
