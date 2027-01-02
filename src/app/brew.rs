@@ -10,6 +10,8 @@ const OLD: &str = "pezzking/tap";
 const NEW: &str = "eagletlabs/tap";
 /// Where Homebrew puts the app when nothing else is asked.
 const PLACE: &str = "/Applications/Kubedog.app";
+/// In the path of an app that macOS runs from a temporary place of its own ("translocation").
+const TRANSLOCATED: &str = "/AppTranslocation/";
 
 /// Takes the old one away and puts the new one in its place, in one process of its own: closing Kubedog (or the
 /// terminal it was started from) in between doesn't leave a computer without Kubedog. Without an old name, only the
@@ -89,7 +91,7 @@ pub(super) enum Why {
     Pinned,
     /// The app isn't where Homebrew put it: that place, and where this Kubedog runs from, if it's the app.
     Elsewhere(String, Option<String>),
-    /// Homebrew couldn't update it where it is, so it couldn't install the new one either.
+    /// Its update where it is failed (a new version may be there all the same): nothing shows that an install works.
     NoUpdate,
     /// It was at the newest version, so nothing showed that Homebrew can install it.
     Newest,
@@ -104,9 +106,10 @@ impl Why {
     fn words(&self) -> String {
         match self {
             Why::Pinned => "it is pinned in Homebrew".into(),
+            Why::Elsewhere(place, Some(here)) if here.contains(TRANSLOCATED) => format!("this Kubedog runs from a temporary place of macOS's, not from {place}, where Homebrew put it. Open that one and update there"),
             Why::Elsewhere(place, Some(here)) => format!("Homebrew put it at {place}, and this Kubedog runs from {here}. Move it back there, or open that one, and update again"),
             Why::Elsewhere(place, None) => format!("it is no longer at {place}, where Homebrew put it. Move it back there and update again"),
-            Why::NoUpdate => "Homebrew couldn't update it".into(),
+            Why::NoUpdate => "Homebrew's update of it didn't end well".into(),
             Why::Newest => "it has the newest version already, and moves with a later update".into(),
             Why::NoTap => format!("the new tap, {NEW}, or its download couldn't be had. The next update tries the move again"),
             Why::NotRemoved => "Homebrew couldn't remove the old one".into(),
@@ -157,6 +160,8 @@ impl End {
         let mut say: Vec<String> = vec![match state {
             BrewState::Gone => format!("Missing now: {}. Homebrew removed the old one, but couldn't install the new one from {NEW}.", names(&self.gone.iter().map(|m| m.pack).collect::<Vec<_>>())),
             BrewState::Done => "Homebrew is done.".into(),
+            // A new version can be there after an update that failed.
+            _ if self.stayed.iter().any(|s| s.1 == Why::NoUpdate) => "Homebrew's update didn't end well.".into(),
             _ => "Homebrew didn't update the Kubedog that runs now.".into(),
         }];
         if !self.moved.is_empty() {
@@ -332,9 +337,10 @@ impl Run<'_> {
     fn elsewhere(&self, runs: Pack) -> Option<Why> {
         let place = app_place(self.brew);
         let said = place.to_string_lossy().to_string();
-        match self.here.filter(|_| runs == Pack::App) {
-            // macOS can run a downloaded app from a place of its own, which says nothing about where it is.
-            Some(here) if !here.contains("/AppTranslocation/") => (!same_place(&place, Path::new(here))).then(|| Why::Elsewhere(said, Some(here.to_string()))),
+        // macOS doesn't run what Homebrew installed from a temporary place, so that is nearly always another copy,
+        // which a restart would open again.
+        match self.here.filter(|h| runs == Pack::App && (place.is_dir() || !h.contains(TRANSLOCATED))) {
+            Some(here) => (!same_place(&place, Path::new(here))).then(|| Why::Elsewhere(said, Some(here.to_string()))),
             _ => (!place.is_dir()).then_some(Why::Elsewhere(said, None)),
         }
     }
@@ -430,7 +436,8 @@ impl Run<'_> {
             let was = versions();
             let went = self.step(&["upgrade".into(), Pack::Program.from(OLD)]);
             end.restart |= went && runs == Pack::Program;
-            if !went || was == versions() {
+            let newer = matches!((&was, &versions()), (Some(a), Some(b)) if b.iter().any(|v| !a.contains(v)));
+            if !went || !newer {
                 moves.remove(i);
                 end.stayed.push((Pack::Program, if went { Why::Newest } else { Why::NoUpdate }));
             }
@@ -509,7 +516,7 @@ case "$1 $2" in
     "list --full-name") cat "$d/list" ;;
     "list --pinned") cat "$d/pinned" ;;
     "list --formula") { [ -e "$d/older" ] || grep -q '/kubedog$' "$d/list"; } && echo kubedog $(cat "$d/versions") ;;
-    "upgrade pezzking/tap/kubedog") [ -e "$d/newest" ] || echo 2 >> "$d/versions" ;;
+    "upgrade pezzking/tap/kubedog") [ -e "$d/newest" ] || echo $(($(tail -n 1 "$d/versions") + 1)) >> "$d/versions" ;;
     "fetch "*) echo "$3" >> "$d/fetched"; if [ -e "$d/pin_late" ]; then cat "$d/pin_late" > "$d/pinned"; fi ;;
     "uninstall --force") rm -f "$d/older"; without "$4" ;;
     "uninstall "*)
@@ -654,7 +661,8 @@ esac
         let (end, log) = f.press(PROGRAM, &[]);
         assert_eq!((end.state(), end.restart), (BrewState::Failed, false));
         assert!(!removes(&log) && !log.iter().any(|l| l.starts_with("tap")), "{log:?}");
-        has(&end, "Still from pezzking/tap: the program kubedog, because Homebrew couldn't update it.");
+        has(&end, "Homebrew's update didn't end well. Still from");
+        has(&end, "Still from pezzking/tap: the program kubedog, because Homebrew's update of it didn't end well.");
         assert_eq!(end.by_hand(), "brew upgrade pezzking/tap/kubedog");
         assert_eq!(f.has(), ["pezzking/tap/kubedog"]);
         // Beside the app: that one moves, and restarts.
@@ -664,7 +672,7 @@ esac
         assert_eq!((end.state(), end.restart, end.well()), (BrewState::Done, true, false));
         assert!(!log.iter().any(|l| l.contains("install --formula")), "{log:?}");
         has(&end, "Updated: the app now comes from");
-        has(&end, "the program kubedog, because Homebrew couldn't update it.");
+        has(&end, "the program kubedog, because Homebrew's update of it didn't end well.");
         assert_eq!(f.has(), ["pezzking/tap/kubedog", "eagletlabs/tap/kubedog-app"]);
     }
 
@@ -776,13 +784,22 @@ esac
         has(&end, &format!("it is no longer at {place}, where Homebrew put it."));
         assert!(end.restart && !end.well());
         assert_eq!(f.has(), ["pezzking/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
-        // Back in its place, the app moves too, also when it's reached by another name or run from macOS's own place.
+        // Back in its place, the app moves too, also when it's reached by another name.
         std::fs::create_dir_all(&place).unwrap();
         assert!(f.press(PROGRAM, &[]).0.well());
-        for here in [f.0.join("Apps/../Apps/Kubedog.app").display().to_string(), "/private/var/folders/x/AppTranslocation/1/d/Kubedog.app".into()] {
-            f.put("list", &["pezzking/tap/kubedog-app"]);
-            assert!(f.press_in(Some(&here), APP, &[]).0.well());
-        }
+        f.put("list", &["pezzking/tap/kubedog-app"]);
+        assert!(f.press_in(Some(&f.0.join("Apps/../Apps/Kubedog.app").display().to_string()), APP, &[]).0.well());
+        // Run from macOS's temporary place it is most likely another copy, which a restart would open again.
+        f.put("list", &["pezzking/tap/kubedog-app"]);
+        let (end, log) = f.press_in(Some("/private/var/folders/x/AppTranslocation/1/d/Kubedog.app"), APP, &[]);
+        assert_eq!((end.state(), end.restart, end.by_hand().as_str()), (BrewState::Failed, false, ""));
+        assert!(!removes(&log), "{log:?}");
+        has(&end, &format!("this Kubedog runs from a temporary place of macOS's, not from {place}, where Homebrew put it. Open that one and update there."));
+        has(&end, "Homebrew didn't update the Kubedog that runs now.");
+        // With nothing at Homebrew's place there is no other one to open.
+        std::fs::remove_dir_all(&place).unwrap();
+        let (end, _) = f.press_in(Some("/private/var/folders/x/AppTranslocation/1/d/Kubedog.app"), APP, &[]);
+        has(&end, &format!("it is no longer at {place}, where Homebrew put it."));
     }
 
     #[test]
@@ -957,5 +974,75 @@ esac
         assert!(end.well());
         assert!(log.contains(&format!("install --cask eagletlabs/tap/kubedog-app --appdir={folder}")), "{log:?}");
         assert!(!f.0.join("ran").exists());
+    }
+
+    /// The stand-in with one of its lines changed.
+    fn changed(f: &Fake, from: &str, to: &str) {
+        assert_eq!(FAKE.matches(from).count(), 1);
+        std::fs::write(f.0.join("bin/brew"), FAKE.replace(from, to)).unwrap();
+    }
+
+    #[test]
+    fn an_update_that_ends_badly_isnt_trusted_even_with_a_new_version() {
+        let f = Fake::new(&["pezzking/tap/kubedog"]);
+        changed(&f, ">> \"$d/versions\" ;;", ">> \"$d/versions\"; exit 1 ;;");
+        let (end, log) = f.press(PROGRAM, &[]);
+        assert!(!removes(&log) && !end.restart, "{log:?}");
+        assert_eq!(end.stayed, [(Pack::Program, Why::NoUpdate)]);
+    }
+
+    #[test]
+    fn a_failed_update_of_the_one_that_runs_stops_there() {
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app", "pezzking/tap/kubedog"]);
+        f.put("fail", &["upgrade --cask eagletlabs/tap/kubedog-app"]);
+        let (end, log) = f.press(APP, &[]);
+        assert_eq!(end.state(), BrewState::Failed);
+        assert_eq!(log.last().unwrap(), "upgrade --cask eagletlabs/tap/kubedog-app");
+        // What an earlier try left missing is still said.
+        let missing = Move { pack: Pack::Program, folder: None, gone: true };
+        f.put("list", &["eagletlabs/tap/kubedog-app"]);
+        let (end, _) = f.press(APP, &[missing.clone()]);
+        assert_eq!((end.state(), &end.gone), (BrewState::Gone, &vec![missing]));
+        has(&end, "Before you close or restart Kubedog, try again");
+    }
+
+    #[test]
+    fn no_restart_when_only_the_other_one_moved() {
+        let f = Fake::new(&["pezzking/tap/kubedog-app", "pezzking/tap/kubedog"]);
+        let place = f.0.join("Apps/Kubedog.app");
+        std::fs::create_dir_all(&place).unwrap();
+        f.record(&place.display().to_string());
+        f.put("pinned", &["kubedog"]);
+        let (end, _) = f.press(PROGRAM, &[]);
+        assert_eq!((end.state(), end.restart, &end.moved), (BrewState::Failed, false, &vec![Pack::App]));
+    }
+
+    #[test]
+    fn nothing_is_removed_when_homebrew_cant_say_what_is_pinned_just_before() {
+        let f = Fake::new(&["pezzking/tap/kubedog-app"]);
+        changed(&f, "\"list --pinned\")", "\"list --pinned\") [ ! -e \"$d/fetched\" ] || exit 1;");
+        let (end, log) = f.press(APP, &[]);
+        assert!(!removes(&log), "{log:?}");
+        assert_eq!(end.stayed, [(Pack::App, Why::NotRemoved)]);
+    }
+
+    #[test]
+    fn a_cleanup_during_the_update_isnt_a_new_version() {
+        // Nothing to update, but Homebrew's own cleanup takes the older version away: the list changes all the same.
+        let f = Fake::new(&["pezzking/tap/kubedog"]);
+        f.put("versions", &["1", "2"]);
+        changed(&f, "[ -e \"$d/newest\" ] || echo $(($(tail -n 1 \"$d/versions\") + 1)) >> \"$d/versions\" ;;", "echo 2 > \"$d/versions\" ;;");
+        let (end, log) = f.press(PROGRAM, &[]);
+        assert!(!removes(&log), "{log:?}");
+        assert_eq!(end.stayed, [(Pack::Program, Why::Newest)]);
+    }
+
+    #[test]
+    fn an_unanswered_question_isnt_a_new_version() {
+        let f = Fake::new(&["pezzking/tap/kubedog"]);
+        f.put("newest", &[]);
+        f.put("once", &["list --formula --versions kubedog"]);
+        let (_, log) = f.press(PROGRAM, &[]);
+        assert!(!removes(&log), "{log:?}");
     }
 }
