@@ -690,6 +690,8 @@ The short version is in the [README](../README.md). This is the whole list.
     tap itself. Without the new tap or its download nothing is removed, and Kubedog is updated from the old tap. If
     the new one can't be installed after the old one is removed (it's tried twice), Settings > About says what is
     missing, with the line to run in a terminal.
+  - **The program with the app:** with both from the new tap, the button updates the program `kubedog` right after the
+    app. A pinned one stays as it is; when its update fails, Settings > About says so, with the line for a terminal.
   - **What doesn't move:** something pinned in Homebrew; an app that is no longer where Homebrew put it, or that runs from
     somewhere else (also macOS's temporary place for downloaded apps); and the program when its update from the old tap
     first doesn't end well or brings no newer version, because only such an update shows that Homebrew can install it

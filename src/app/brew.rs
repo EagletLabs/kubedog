@@ -127,6 +127,8 @@ pub(super) struct End {
     pub gone: Vec<Move>,
     moved: Vec<Pack>,
     stayed: Vec<(Pack, Why)>,
+    /// The program beside the app couldn't be updated: the line that does it.
+    behind: String,
     /// The new tap was added in this run, and whether Homebrew was told to trust Kubedog in it.
     tap: Option<bool>,
     /// What to run by hand when this Kubedog wasn't updated, if a line helps.
@@ -148,7 +150,7 @@ impl End {
 
     /// Nothing is left to say but that it's done.
     pub fn well(&self) -> bool {
-        self.restart && self.gone.is_empty() && self.stayed.is_empty()
+        self.restart && self.gone.is_empty() && self.stayed.is_empty() && self.behind.is_empty()
     }
 
     /// What the person reads, above the buttons.
@@ -171,6 +173,9 @@ impl End {
         for (pack, why) in &self.stayed {
             say.push(format!("Still from {OLD}: {}, because {}.", pack.words(), why.words()));
         }
+        if !self.behind.is_empty() {
+            say.push(format!("Not updated: {}, because Homebrew's update of it didn't end well.", Pack::Program.words()));
+        }
         // Only where nothing else tells that the new tap is there.
         if self.moved.is_empty() && self.gone.is_empty() {
             if let Some(trusted) = self.tap {
@@ -187,14 +192,18 @@ impl End {
         match state {
             BrewState::Gone => say.push("Before you close or restart Kubedog, try again, or run this in a terminal:".into()),
             BrewState::Failed => say.push(format!("What Homebrew said is below. You can try again{}", if self.line.is_empty() { "." } else { ", or run the line in a terminal:" })),
+            _ if !self.behind.is_empty() => say.push(format!("What Homebrew said is below. To update {} too, run this in a terminal:", Pack::Program.words())),
             _ => {}
         }
         say.join(" ")
     }
 
-    /// The line to run by hand: what installs the missing ones, or updates this one.
+    /// The line to run by hand: what installs the missing ones, or updates the one that isn't.
     pub fn by_hand(&self) -> String {
-        if self.gone.is_empty() { self.line.clone() } else { self.gone.iter().map(Move::line).collect::<Vec<_>>().join(" && ") }
+        if !self.gone.is_empty() {
+            return self.gone.iter().map(Move::line).collect::<Vec<_>>().join(" && ");
+        }
+        if self.restart { self.behind.clone() } else { self.line.clone() }
     }
 
     /// Made up, for pictures.
@@ -207,6 +216,7 @@ impl End {
             "stayed" => End { restart: true, stayed: vec![(Pack::App, Why::NoTap)], tap: Some(true), ..End::default() },
             "half" => End { restart: true, moved: vec![Pack::App], stayed: vec![(Pack::Program, Why::Pinned)], tap: Some(true), ..End::default() },
             "kept" => End { stayed: vec![(Pack::App, Why::NotRemoved)], tap: Some(true), line, ..End::default() },
+            "behind" => End { restart: true, behind: "brew upgrade eagletlabs/tap/kubedog".into(), ..End::default() },
             "gone" => End { gone: vec![app()], tap: Some(true), ..End::default() },
             _ => End { line, ..End::default() },
         }
@@ -383,7 +393,9 @@ impl Run<'_> {
         let list = self.installed();
         let has = |name: &String| list.as_ref().is_some_and(|l| l.contains(name));
         let old: Vec<Pack> = [Pack::App, Pack::Program].into_iter().filter(|p| has(&p.from(OLD))).collect();
-        let pins = if old.is_empty() { Some(vec![]) } else { self.asked(&["list", "--pinned"]) };
+        // The program beside an app that runs, when it is on the new tap: nothing else here would update it.
+        let beside = runs == Pack::App && has(&Pack::Program.from(NEW));
+        let pins = if old.is_empty() && !beside { Some(vec![]) } else { self.asked(&["list", "--pinned"]) };
         if list.is_none() || pins.is_none() {
             self.note("Homebrew couldn't say what is installed from where, or what is pinned; nothing moves to another tap.");
         }
@@ -425,6 +437,14 @@ impl Run<'_> {
             if !end.restart {
                 end.gone = moves.into_iter().filter(|m| m.gone).collect();
                 return end;
+            }
+        }
+
+        // The program beside the app, in the same press; a pinned one stays as it is.
+        if beside && pins.as_ref().is_some_and(|p| !Pack::Program.is_in(p)) {
+            let line = ["upgrade".to_string(), Pack::Program.from(NEW)];
+            if !self.step(&line) {
+                end.behind = format!("brew {}", line.join(" "));
             }
         }
 
@@ -740,6 +760,35 @@ esac
     }
 
     #[test]
+    fn the_program_is_updated_with_the_app() {
+        let f = Fake::new(&["eagletlabs/tap/kubedog", "eagletlabs/tap/kubedog-app"]);
+        let (end, log) = f.press(APP, &[]);
+        assert!(end.well());
+        assert_eq!(log, ["list --full-name", "list --pinned", "update", "upgrade --cask eagletlabs/tap/kubedog-app", "upgrade eagletlabs/tap/kubedog"]);
+        // It fails: the app can restart all the same, and the line for the program is there.
+        f.put("fail", &["upgrade eagletlabs/tap/kubedog"]);
+        let (end, _) = f.press(APP, &[]);
+        assert_eq!((end.state(), end.restart, end.well()), (BrewState::Done, true, false));
+        has(&end, "Not updated: the program kubedog, because Homebrew's update of it didn't end well.");
+        assert_eq!(end.by_hand(), "brew upgrade eagletlabs/tap/kubedog");
+        // Pinned, or Homebrew can't say: it stays, and that is no failure.
+        f.put("fail", &[]);
+        f.put("pinned", &["kubedog"]);
+        let (end, log) = f.press(APP, &[]);
+        assert!(end.well() && log.last().unwrap().starts_with("upgrade --cask"), "{log:?}");
+        f.put("pinned", &[]);
+        f.put("fail", &["list --pinned"]);
+        assert!(f.press(APP, &[]).1.last().unwrap().starts_with("upgrade --cask"));
+        // Without the app's own update, the program isn't touched either.
+        f.put("fail", &["upgrade --cask eagletlabs/tap/kubedog-app"]);
+        let (end, log) = f.press(APP, &[]);
+        assert!(end.state() == BrewState::Failed && log.last().unwrap().starts_with("upgrade --cask"), "{log:?}");
+        // Somebody else's program is theirs to update.
+        let f = Fake::new(&["eagletlabs/tap/kubedog-app", "shop/tap/kubedog"]);
+        assert_eq!(f.press(APP, &[]).1, ["list --full-name", "update", "upgrade --cask eagletlabs/tap/kubedog-app"]);
+    }
+
+    #[test]
     fn what_is_pinned_is_left_alone() {
         // The program: the app moves without it, and that is said, with a restart.
         let f = Fake::new(&["pezzking/tap/kubedog", "pezzking/tap/kubedog-app"]);
@@ -874,7 +923,7 @@ esac
         assert!(!log.contains(&"uninstall --cask pezzking/tap/kubedog-app".to_string()));
         assert_eq!(f.has(), ["eagletlabs/tap/kubedog-app", "eagletlabs/tap/kubedog"]);
         // Installed by hand meanwhile: an ordinary update.
-        assert_eq!(f.press(APP, &job.before).1, ["list --full-name", "update", "upgrade --cask eagletlabs/tap/kubedog-app"]);
+        assert_eq!(f.press(APP, &job.before).1, ["list --full-name", "list --pinned", "update", "upgrade --cask eagletlabs/tap/kubedog-app", "upgrade eagletlabs/tap/kubedog"]);
         // And a try that went well leaves nothing to take over.
         *job.end.lock().unwrap() = Some(end);
         assert_eq!(Job::next(Some(&job), APP).before, []);

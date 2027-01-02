@@ -586,7 +586,7 @@ impl KubedogApp {
             BrewState::Done | BrewState::Failed | BrewState::Gone => {
                 work::said(ui, &ended.words(), if ended.well() { SUCCESS() } else { WARNING() });
                 let line_by_hand = ended.by_hand();
-                if state != BrewState::Done && !line_by_hand.is_empty() {
+                if !line_by_hand.is_empty() {
                     ui.add_space(6.0);
                     by_hand(ui, &line_by_hand);
                 }
