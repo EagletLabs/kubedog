@@ -4587,6 +4587,10 @@ fn button(ui: &mut Ui, text: &str, primary: bool, danger: bool) -> bool {
     r.clicked()
 }
 
+// How often `save` was called, for the tests: they write no file.
+#[cfg(test)]
+thread_local!(static SAVES: std::cell::Cell<u32> = Default::default());
+
 /// How long a button stays lit after a click, in seconds.
 const CLICK_SHOWS: f64 = 0.35;
 
@@ -4596,6 +4600,8 @@ impl KubedogApp {
     /// The first screen: pick one or more contexts, then Connect.
     /// Save settings (never in screenshot mode).
     fn save(&self) {
+        #[cfg(test)]
+        SAVES.with(|s| s.set(s.get() + 1));
         set_ctx_look(&self.prefs);
         set_kubectl_cache(&self.prefs);
         grafana::set_shared(&self.prefs.authorities);
@@ -9280,6 +9286,8 @@ impl eframe::App for KubedogApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // First: an Escape that ends a drag is nothing to the rest of the frame.
+        self.fav_drag_escape(&ctx);
         self.handle_messages();
         self.menu_commands(&ctx);
         self.remember_session(&ctx);
